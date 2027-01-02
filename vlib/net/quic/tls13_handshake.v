@@ -102,7 +102,10 @@ pub enum ClientHandshakeState {
 // named group -- see tls13_client_hello.v).
 pub struct ClientHandshakeParams {
 pub:
-	random               []u8 // exactly 32 bytes; caller supplies so callers can use a real CSPRNG while tests stay deterministic
+	random []u8 // exactly 32 bytes; caller supplies so callers can use a real CSPRNG while tests stay deterministic
+	// server_name is the name the caller dials. One pair of brackets and one trailing dot are
+	// removed, and an IP literal is sent in no server_name extension but still checked against
+	// the certificate (see normalise_client_server_name).
 	server_name          string
 	transport_parameters QuicTransportParameters // this client's own offered set
 	ca_bundle_pem        string                  // trust anchor for the server's certificate chain
@@ -204,12 +207,16 @@ mut:
 	transport_parameters QuicTransportParameters
 	ephemeral            EphemeralKey
 	ca_bundle_pem        string
-	// The SNI hostname this client sent in its own ClientHello -- retained
-	// so process_certificate_or_request can pass it to
-	// verify_server_certificate_chain for SAN/CN matching (RFC 6066 §3);
-	// without this, chain-of-trust verification alone says nothing about
-	// which host the certificate is actually FOR.
+	// The dialled name after normalise_client_server_name -- the name this
+	// client sent in its own ClientHello, unless `omit_server_name` (an IP
+	// literal sends none). Retained so process_certificate_or_request can
+	// pass it to verify_server_certificate_chain for SAN/CN matching
+	// (RFC 6066 §3); without this, chain-of-trust verification alone says
+	// nothing about which host the certificate is actually FOR.
 	server_name string
+	// omit_server_name is true when `server_name` is an IP literal: the ClientHello (and a
+	// retry) carries no server_name extension, and verification still gets the address.
+	omit_server_name bool
 	// Mirrors ClientHandshakeParams.alpn_protocols -- retained so
 	// process_encrypted_extensions can check the server's ALPN selection
 	// (RFC 7301 §3.2) is actually one this client offered.
@@ -316,11 +323,6 @@ fn (h &Tls13ClientHandshake) transcript_hash() []u8 {
 	return sha256.sum256(h.transcript)
 }
 
-// Tls13ClientHandshake.start generates this client's ephemeral ECDHE
-// keypair, builds ClientHello (RFC 8446 §4.1.2), and returns both the new
-// handshake object (state .wait_server_hello) and the ClientHello bytes to
-// send. `p.transport_parameters` is validated by build_client_hello itself
-// (rejects any server-only parameter) before anything is allocated.
 // generate_ephemeral_key generates a fresh ECDHE keypair for `group` and
 // returns its owner plus the public key bytes to put in key_share.
 fn generate_ephemeral_key(group u16) !(EphemeralKey, []u8) {
@@ -358,14 +360,22 @@ fn generate_ephemeral_key(group u16) !(EphemeralKey, []u8) {
 	return ephemeral, public_bytes
 }
 
+// Tls13ClientHandshake.start generates this client's ephemeral ECDHE
+// keypair, builds ClientHello (RFC 8446 §4.1.2), and returns both the new
+// handshake object (state .wait_server_hello) and the ClientHello bytes to
+// send. `p.server_name` is normalised first (see normalise_client_server_name).
+// `p.transport_parameters` is validated by build_client_hello itself
+// (rejects any server-only parameter) before anything is allocated.
 pub fn Tls13ClientHandshake.start(p ClientHandshakeParams) !(&Tls13ClientHandshake, []u8) {
+	server_name := normalise_client_server_name(p.server_name)
 	mut ephemeral, ecdhe_public_bytes := generate_ephemeral_key(p.group) or {
 		return handshake_error(.handshake_failure, err.msg())
 	}
 
 	client_hello := build_client_hello(ClientHelloParams{
 		random:               p.random
-		server_name:          p.server_name
+		server_name:          server_name.name
+		omit_server_name:     !server_name.send_extension
 		group:                p.group
 		supported_groups:     p.supported_groups
 		ecdhe_public_key:     ecdhe_public_bytes
@@ -387,7 +397,8 @@ pub fn Tls13ClientHandshake.start(p ClientHandshakeParams) !(&Tls13ClientHandsha
 		supported_groups:     groups
 		transport_parameters: p.transport_parameters
 		ca_bundle_pem:        p.ca_bundle_pem
-		server_name:          p.server_name
+		server_name:          server_name.name
+		omit_server_name:     !server_name.send_extension
 		alpn_protocols:       p.alpn_protocols
 	}
 	return h, client_hello
@@ -470,6 +481,7 @@ pub fn (mut h Tls13ClientHandshake) process_server_hello_or_retry(msg HandshakeM
 			client_hello2 := build_client_hello(ClientHelloParams{
 				random:               h.client_hello_random
 				server_name:          h.server_name
+				omit_server_name:     h.omit_server_name
 				group:                target_group
 				supported_groups:     h.supported_groups
 				cookie:               parsed.cookie

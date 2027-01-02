@@ -57,8 +57,8 @@ fn cmd_rewrite(args []string) {
 		eprintln('rewrite: the MCP server has no tool `${mcp_tool}`; available: ${tools.map(it.name)}')
 		exit(2)
 	}
-	arguments := '{"ir":${ir_json},"source":${json2.encode(source)}}'
-	result := client.call_tool(mcp_tool, arguments) or {
+	call_arguments := '{"ir":${ir_json},"source":${json2.encode(source)}}'
+	result := client.call_tool(mcp_tool, call_arguments) or {
 		eprintln('rewrite: ${err.msg()}')
 		exit(1)
 	}

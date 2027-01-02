@@ -926,7 +926,7 @@ mut:
 	// statement list of the current function body.
 	grow_owned_enabled bool
 	// max_generic_instances caps distinct generic specializations in one compilation.
-	max_generic_instances u64 = 4096
+	max_generic_instances u64 = 16384
 	// generic_instantiation_limit_reported stops further specialization after the cap.
 	generic_instantiation_limit_reported bool
 	// Keep native live metadata last so ordinary transform fields retain their offsets.
@@ -3173,7 +3173,7 @@ fn new_transformer_view(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[str
 		tc:                            unsafe { tc }
 		no_checked_numeric_infix:      os.getenv('V3_NO_CHECKED_NUMERIC_INFIX') != ''
 		has_spawn_expr:                tc.threads_condition_value()
-		max_generic_instances:         if isnil(tc) { u64(4096) } else { tc.max_generic_instances }
+		max_generic_instances:         if isnil(tc) { u64(16384) } else { tc.max_generic_instances }
 		used_fns:                      used_fns.clone()
 		interface_box_param_cache:     &SourceTypeBoolCache{}
 		alias_receiver_method_cache:   &LookupCache{}

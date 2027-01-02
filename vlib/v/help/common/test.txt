@@ -1,7 +1,7 @@
 Runs test functions in the given FILEs and DIRECTORYs.
 Usage:
   v   [-stats]   test    [--changed[=base]]   [--cache[=dir]]   [--cache-refresh]
-                         [-run-only GPATTERN1[,...]]
+                         [-seed SEED]   [-run-only GPATTERN1[,...]]
                          [-timeout SECONDS]   FILE|DIRECTORY[...]
 
 If '-stats' is given, more statistics about the tests are printed along
@@ -45,11 +45,32 @@ cone cannot be computed is kept rather than skipped. With nothing changed,
 nothing is run. Example:
       v test --changed vlib/
 
+`--changed-path PATH` selects the tests affected by an explicit file or
+directory, without requiring Git. It may be repeated, and can be combined with
+`--changed`. A path that does not exist counts as a deleted file. Write
+`--changed-path=PATH` for a path that starts with `-`. Example:
+      v test --changed-path src/lib.v --dry-run src/
+
+`--changed` and `--changed-path` follow only the V sources that the compiler
+parses. A change to another input, such as a template, an embedded file or a C
+header, selects no test.
+
+`--dry-run` prints the test files that would run, one path per line, without
+compiling or running them. It respects `--changed`, `--changed-path`, `--cache`,
+`VTEST_ONLY` and `VTEST_RESUME_DIR`, and leaves out the files that the run would
+skip for their OS suffix or `// vtest build:` line. Only the paths go to stdout;
+notes go to stderr. Stored results and the VTEST_FAILED_LIST file are not changed.
+
 `--cache` reuses passing results for unchanged V sources, compiler path,
 compiler version and flags. `--cache=DIR` picks a directory instead of
 `v/test-verdicts` under the user cache directory. `--cache-refresh` removes
 matching results before the run and stores fresh passes. Change
 VTEST_CACHE_SALT when a test depends on other inputs that changed.
+
+If you give `-seed SEED`, seeded tests use that seed: a positive u64 fixes it,
+while `random` or `0` draws one seed for the whole session (VTEST_SEED sets it
+too). A failure prints the seed needed to repeat it. The seed is part of the
+verdict cache key.
 
 NB 1: very frequently, when you work on a module you can cd into its folder,
 and then you can perform:

@@ -64,6 +64,22 @@ or the test file itself, intersects the files changed since `HEAD`; use
 committed range, the index, the working tree and untracked files. A test file
 whose cone cannot be computed is kept, never silently skipped.
 
+`v test --changed-path PATH folder` selects the tests affected by an explicit
+file or directory instead of a Git diff, so it works outside Git checkouts. The
+flag is repeatable and can be combined with `--changed`. A path that does not
+exist counts as a deleted file.
+
+`--changed` and `--changed-path` follow only the V sources that the compiler
+parses. A change to another input, such as a template, an embedded file or a C
+header, selects no test.
+
+`v test --dry-run` prints the test files that would run, one path per line,
+without compiling or running them. It respects `--changed`, `--changed-path`,
+`--cache`, `VTEST_ONLY` and `VTEST_RESUME_DIR`, and leaves out the files that
+the run would skip for their OS suffix or `// vtest build:` line. Only the paths
+go to stdout; notes go to stderr. Stored verdicts and the `VTEST_FAILED_LIST`
+file are not changed.
+
 `v test --cache[=dir] folder` reuses a passing verdict for the same compiler,
 flags, test and imported V sources. `--cache-refresh` discards the matching
 entries before running the tests. Only successful runs with unchanged inputs
@@ -82,8 +98,10 @@ as `-b arm64` apply to the test programs it compiles. Architecture-suffixed test
 uses the requested `-arch`, including when it differs from the runner's host architecture.
 
 By default, `v test` uses one parallel worker per CPU and budgets one worker per 2 GiB of
-memory, whichever is lower. On Linux it uses the lower of physical memory and the active
-cgroup memory limit, and the lower of the CPU count and the cgroup CPU quota.
+memory, whichever is lower. The memory budget is read once at startup. On Linux it is the
+lowest of `MemAvailable`, physical memory, and the active cgroup memory limit. On Windows
+it is the lower of available physical memory and physical memory. macOS and the BSDs keep
+the physical-memory budget. On Linux, the CPU count is also capped by the cgroup CPU quota.
 Set `VJOBS` to a positive value to explicitly choose a different worker count when your test
 workload and machine capacity are known.
 

@@ -4,9 +4,11 @@ import os
 
 const pid = os.getpid()
 
+// wasm_validate_exe is empty when there is no validator: the tests still build
+// their modules and check their structure then, and only `validate` is skipped.
 const wasm_validate_exe = find_wasm_validate() or {
-	println('>>> Skipping test, since wasm-validate could not be found, error: ${err}')
-	exit(0)
+	println('>>> Skipping validation, since wasm-validate could not be found, error: ${err}')
+	''
 }
 
 fn find_wasm_validate() !string {
@@ -26,7 +28,11 @@ fn find_wasm_validate() !string {
 }
 
 // validate validates the given wasm code using `wasm-validate` executable.
+// It does nothing when that executable is not installed.
 pub fn validate(code []u8) ! {
+	if wasm_validate_exe == '' {
+		return
+	}
 	println('validating using: ${wasm_validate_exe}')
 	outfile := os.join_path(os.temp_dir(), 'code_${pid}.wasm')
 	os.write_file(outfile, code.bytestr())!

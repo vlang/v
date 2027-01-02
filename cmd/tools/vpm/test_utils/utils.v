@@ -7,6 +7,8 @@ import time
 // set_test_env isolates the module store and temporary files for a VPM test.
 pub fn set_test_env(test_path string) {
 	unbuffer_stdout()
+	// This needs the VTMP of the test session, which is replaced below.
+	set_git_test_env()
 	// Each VMODULES path gives the vpm helper a new cache key. Avoid optimizing
 	// a fresh binary for each temporary store.
 	flags := os.getenv('VFLAGS')
@@ -27,6 +29,23 @@ pub fn set_test_env(test_path string) {
 	// deliberately away from VMODULES. Point them at the test's own directory --
 	// rather than moving the whole cache, which the compiled tools also live in.
 	os.setenv('VPM_LOCAL_INSTALLS', os.join_path(test_path, 'local_installs'), true)
+}
+
+// set_git_test_env leaves out work that Git does for real repositories: copying its sample hooks
+// into every clone, and starting a maintenance process after every commit and fetch.
+fn set_git_test_env() {
+	if os.getenv('GIT_TEMPLATE_DIR') != '' {
+		return
+	}
+	// An empty value would do on POSIX, but on Windows it removes the variable.
+	template := os.join_path(os.vtmp_dir(), 'vpm_empty_git_template')
+	os.mkdir_all(template) or { return }
+	os.setenv('GIT_TEMPLATE_DIR', template, true)
+	if os.getenv('GIT_CONFIG_COUNT') == '' {
+		os.setenv('GIT_CONFIG_COUNT', '1', true)
+		os.setenv('GIT_CONFIG_KEY_0', 'maintenance.auto', true)
+		os.setenv('GIT_CONFIG_VALUE_0', 'false', true)
+	}
 }
 
 pub fn hg_serve(hg_path string, path string, start_port int) (&os.Process, int) {
