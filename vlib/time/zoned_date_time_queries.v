@@ -62,9 +62,14 @@ pub fn (z ZonedDateTime) to_time_zone(loc &Location) ZonedDateTime {
 }
 
 // round rounds the wall-clock date-time to the requested unit and resolves
-// the rounded wall time in the zone.
+// the rounded wall time in the zone. A wall time that happens twice keeps the
+// offset of `z` if it can.
 pub fn (z ZonedDateTime) round(opts RoundOptions) !ZonedDateTime {
 	rounded := (z.plain_date_time()!).round(opts)!
+	later := zoned_date_time_from_plain(rounded, z.loc, .later)!
+	if later.offset_seconds()! == z.offset_seconds()! {
+		return later
+	}
 	return zoned_date_time_from_plain(rounded, z.loc, .compatible)
 }
 
