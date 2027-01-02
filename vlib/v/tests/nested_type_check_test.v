@@ -106,6 +106,129 @@ fn interface_value(named Named) string {
 	}
 }
 
+interface Entity {
+	id int
+}
+
+interface NamedEntity {
+	Entity
+	name string
+}
+
+interface Describer {
+	describe() string
+}
+
+// The common fields have different offsets, so a read of the wrong type gives a wrong value.
+struct User {
+	id   int
+	name string
+	age  int
+}
+
+struct Group {
+	weight f64
+	id     int
+	name   string
+}
+
+struct Token {
+	id int
+}
+
+fn (u User) describe() string {
+	return 'user ${u.age}'
+}
+
+fn (g &Group) describe() string {
+	return 'group ${g.weight}'
+}
+
+type UserAlias = User
+type Item = Entity | Group | UserAlias
+
+fn several_types_to_interface(entity Entity) string {
+	match entity {
+		User, Group {
+			if entity is NamedEntity {
+				return 'named ${entity.name} ${entity.id}'
+			}
+			return 'not named'
+		}
+		else {
+			return 'else ${entity.id}'
+		}
+	}
+}
+
+fn one_type_to_interface(entity Entity) string {
+	if entity is User {
+		if entity is NamedEntity {
+			return 'named ${entity.name} ${entity.id}'
+		}
+		return 'not named'
+	}
+	return 'else ${entity.id}'
+}
+
+fn type_to_interface_in_condition(entity Entity) string {
+	if entity is User && entity is NamedEntity {
+		return 'named ' + entity.name
+	}
+	return 'else ${entity.id}'
+}
+
+fn type_to_interface_to_type(entity Entity) string {
+	if entity is User {
+		if entity is NamedEntity {
+			if entity is User {
+				return '${entity.name} ${entity.age}'
+			}
+		}
+	}
+	return 'else ${entity.id}'
+}
+
+fn interface_to_type(entity Entity) string {
+	if entity is NamedEntity {
+		match entity {
+			User { return 'user ${entity.name} ${entity.age}' }
+			Group { return 'group ${entity.name} ${entity.weight}' }
+			else { return 'other ' + entity.name }
+		}
+	}
+	return 'else ${entity.id}'
+}
+
+fn interface_to_type_to_interface(entity Entity) string {
+	if entity is NamedEntity {
+		if entity is User {
+			if entity is Describer {
+				return entity.describe()
+			}
+		}
+		return 'named ' + entity.name
+	}
+	return 'else ${entity.id}'
+}
+
+fn sum_type_with_interface(item Item) string {
+	match item {
+		UserAlias, Group {
+			if item is UserAlias {
+				return 'user ${item.name} ${item.age}'
+			}
+			return 'group ' + item.name
+		}
+		Entity {
+			if item is Group {
+				return 'unexpected group'
+			}
+			return 'entity ${item.id}'
+		}
+	}
+}
+
 fn test_sum_type() {
 	cat := Animal(Cat{'tom'})
 	dog := Animal(Dog{'rex'})
@@ -125,4 +248,22 @@ fn test_sum_type_in_a_sum_type() {
 fn test_interface() {
 	assert interface_value(Named(Cat{'tom'})) == 'cat tom'
 	assert interface_value(Named(Dog{'rex'})) == 'not a cat rex'
+}
+
+fn test_interface_to_interface() {
+	entities := [Entity(User{1, 'ann', 30}), Group{2.5, 2, 'dev'}, Token{3}]
+	assert entities.map(several_types_to_interface(it)) == ['named ann 1', 'named dev 2', 'else 3']
+	assert entities.map(one_type_to_interface(it)) == ['named ann 1', 'else 2', 'else 3']
+	assert entities.map(type_to_interface_in_condition(it)) == ['named ann', 'else 2', 'else 3']
+	assert entities.map(type_to_interface_to_type(it)) == ['ann 30', 'else 2', 'else 3']
+	assert entities.map(interface_to_type(it)) == ['user ann 30', 'group dev 2.5', 'else 3']
+	assert entities.map(interface_to_type_to_interface(it)) == ['user 30', 'named dev', 'else 3']
+}
+
+fn test_sum_type_with_an_interface_variant() {
+	user := Item(UserAlias(User{1, 'ann', 30}))
+	group := Item(Group{2.5, 2, 'dev'})
+	entity := Item(Entity(Group{2.5, 2, 'dev'}))
+	assert [user, group, entity].map(sum_type_with_interface(it)) == ['user ann 30', 'group dev',
+		'entity 2']
 }
