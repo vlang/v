@@ -747,6 +747,14 @@ mut:
 	// for consecutive bodies of one module and file (see reset_body_name_memo).
 	name_generation    u32
 	name_context_valid bool
+	// The generations handed to the modules and files of the current run of
+	// bodies. Bodies of a few files often alternate; a body that returns to a
+	// file of this run finds the entries stored under that file's generation.
+	// The list is part of the memo: it must not move into the arena of a run.
+	name_contexts        [body_name_context_slots]BodyNameContext
+	name_context_count   int
+	name_context_next    int
+	name_generation_last u32
 	call_names         []BodyCallNameQuery
 	// usable_ident_annotation_type results by annotation spelling: the parsed
 	// reference, or nil for an annotation an identifier cannot use.
@@ -767,6 +775,17 @@ mut:
 	// struct_init_c_type_name results, tagged with `generation` like `ids`/`gens`.
 	struct_init_names []BodyStructInitNameQuery
 }
+
+// BodyNameContext is the name generation of one module and file.
+struct BodyNameContext {
+	file       string
+	module     string
+	generation u32
+}
+
+// body_name_context_slots bounds the modules and files whose name generations
+// are remembered at a time.
+const body_name_context_slots = 32
 
 // BodyStructInitNameQuery is one struct_init_c_type_name answer of the current body.
 struct BodyStructInitNameQuery {
@@ -893,11 +912,16 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 	}
 	// The name-keyed entries of the previous body stay valid while this body has
 	// the same module and file, and no arena that owns them was left in between.
+	// Another module or file gets the generation it had earlier in this run of
+	// bodies, or else a new one.
 	same_name_context := memo.name_context_valid && !isnil(g.tc) && memo.file == g.tc.cur_file
 		&& memo.module == g.tc.cur_module
-	if !same_name_context {
-		memo.name_generation++
+	if !same_name_context && !g.reuse_body_name_generation(mut memo) {
+		memo.name_generation_last++
+		memo.name_generation = memo.name_generation_last
 		if memo.name_generation == 0 {
+			memo.name_context_count = 0
+			memo.name_context_next = 0
 			for i in 0 .. memo.callee_returns.len {
 				memo.callee_returns[i] = BodyCalleeReturnQuery{}
 			}
@@ -938,6 +962,21 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 				memo.param_queries[i] = BodyParamTypesQuery{}
 			}
 			memo.name_generation = 1
+			memo.name_generation_last = 1
+		}
+		if !isnil(g.tc) {
+			context := BodyNameContext{
+				file:       g.tc.cur_file
+				module:     g.tc.cur_module
+				generation: memo.name_generation
+			}
+			if memo.name_context_count < body_name_context_slots {
+				memo.name_contexts[memo.name_context_count] = context
+				memo.name_context_count++
+			} else {
+				memo.name_contexts[memo.name_context_next] = context
+				memo.name_context_next = (memo.name_context_next + 1) % body_name_context_slots
+			}
 		}
 	}
 	if !isnil(g.tc) {
@@ -946,6 +985,34 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 		memo.name_context_valid = true
 	}
 	memo.active = true
+}
+
+// reuse_body_name_generation selects the name generation that an earlier body
+// of the current module and file used in this run of bodies, if one did. Its
+// entries depend on the key, the module and the file only, and the run's
+// arena still owns them. A new run (reset_body_name_memo) forgets them all.
+@[direct_array_access]
+fn (g &FlatGen) reuse_body_name_generation(mut memo UsableExprTypeMemo) bool {
+	if !memo.name_context_valid || isnil(g.tc) {
+		// The files and modules of an earlier run may be gone with its arena.
+		memo.name_context_count = 0
+		memo.name_context_next = 0
+		return false
+	}
+	cur_file := g.tc.cur_file
+	cur_module := g.tc.cur_module
+	for i in 0 .. memo.name_context_count {
+		context := &memo.name_contexts[i]
+		if context.file.len != cur_file.len || context.module.len != cur_module.len {
+			continue
+		}
+		if (unsafe { context.file.str == cur_file.str } || context.file == cur_file)
+			&& (unsafe { context.module.str == cur_module.str } || context.module == cur_module) {
+			memo.name_generation = context.generation
+			return true
+		}
+	}
+	return false
 }
 
 // reset_body_name_memo drops the name-keyed body memo entries before a run of
