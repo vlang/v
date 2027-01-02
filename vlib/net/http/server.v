@@ -469,37 +469,7 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 			resp.header.set(.content_length, '${resp.body.len}')
 		}
 
-		// Check if max keep-alive requests limit reached
-		max_reached := w.max_keep_alive_requests > 0 && request_count >= w.max_keep_alive_requests
-
-		// Determine if connection should be kept alive
-		// HTTP/1.1 defaults to keep-alive, HTTP/1.0 defaults to close
-		req_conn := connection_options(req.header)
-		resp_conn := connection_options(resp.header)
-		keep_alive := if max_reached {
-			false
-		} else if 'close' in resp_conn {
-			false
-		} else if 'keep-alive' in resp_conn {
-			true
-		} else if 'close' in req_conn {
-			false
-		} else if 'keep-alive' in req_conn {
-			true
-		} else {
-			// Default behavior based on HTTP version
-			req.version == .v1_1
-		}
-
-		// Set Connection header in response
-		// Always override if max requests reached, otherwise only set if not already present
-		if max_reached || !resp.header.contains(.connection) {
-			if keep_alive {
-				resp.header.set(.connection, 'keep-alive')
-			} else {
-				resp.header.set(.connection, 'close')
-			}
-		}
+		keep_alive := set_connection_option(mut resp, req, request_count, w.max_keep_alive_requests)
 
 		conn.write(resp.bytes()) or {
 			eprintln('error sending response: ${err}')
@@ -516,6 +486,26 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 // which is a comma-separated list (RFC 9110 §7.6.1).
 fn connection_options(header Header) []string {
 	return header.values(.connection).join(',').to_lower().split(',').map(it.trim_space())
+}
+
+// set_connection_option decides whether the connection stays open after `resp`,
+// writes that to its Connection header, and returns it. `close` from either side
+// wins (RFC 9112 §9.3, §9.6). Other options set by the handler are kept.
+fn set_connection_option(mut resp Response, req Request, request_count int, max_requests int) bool {
+	max_reached := max_requests > 0 && request_count >= max_requests
+	req_conn := connection_options(req.header)
+	resp_conn := connection_options(resp.header)
+	if max_reached || 'close' in resp_conn || 'close' in req_conn
+		|| ('keep-alive' !in resp_conn && 'keep-alive' !in req_conn && req.version != .v1_1) {
+		mut options := resp_conn.filter(it !in ['', 'close', 'keep-alive'])
+		options << 'close'
+		resp.header.set(.connection, options.join(', '))
+		return false
+	}
+	if !resp.header.contains(.connection) {
+		resp.header.set(.connection, 'keep-alive')
+	}
+	return true
 }
 
 // response_has_no_content_length reports the statuses for which the server adds no
