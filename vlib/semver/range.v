@@ -104,18 +104,18 @@ fn parse_range(input string) !Range {
 fn parse_comparator_set(input string) !ComparatorSet {
 	// A hyphen range is three whitespace-separated operands (`1.2.3`, `-`, `2.3.4`),
 	// and `-` occurs nowhere else in the grammar, so the arm is one of those or it
-	// is not.
-	if input.contains(hyphen_range_sep) {
-		return expand_hyphen(input) or {
+	// is not. Any white space may surround the `-`, so the arm is split first.
+	operands := input.split_any(whitespace).filter(it.len > 0)
+	if '-' in operands {
+		return expand_hyphen(operands.join(comparator_sep)) or {
 			return &InvalidComparatorFormatError{
 				msg: 'Invalid comparator set "${input}"'
 			}
 		}
 	}
 
-	raw_comparators := split_comparators(input)
 	mut comparators := []Comparator{}
-	for raw_comp in raw_comparators {
+	for raw_comp in join_operators(operands) {
 		// Checked for every operand, not only for the ones that go on to be
 		// expanded: `>2.1.` reaches the plain comparator path, and without this it
 		// is answered instead of refused.
@@ -143,11 +143,9 @@ fn parse_comparator_set(input string) !ComparatorSet {
 	return ComparatorSet{comparators}
 }
 
-// split_comparators splits one comparator set at any whitespace. An operator
-// standing on its own is joined with the operand after it, so `>= 1.2.0` reads
-// as `>=1.2.0` and a tab or newline between comparators still separates them.
-fn split_comparators(input string) []string {
-	raw := input.split_any(whitespace).filter(it.len > 0)
+// join_operators joins an operator standing on its own with the operand after it,
+// so `>= 1.2.0` reads as `>=1.2.0`.
+fn join_operators(raw []string) []string {
 	mut comparators := []string{}
 	mut i := 0
 	for i < raw.len {
