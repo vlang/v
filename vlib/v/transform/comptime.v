@@ -6983,10 +6983,21 @@ fn (value &EnumValueMeta) enum_name_text() string {
 // element expression. Generic function clones do not come here: their types need substitution.
 fn (mut t Transformer) copy_comptime_clone_resolution(src_id NodeId, dst_id NodeId) {
 	t.copy_cloned_resolution(src_id, dst_id)
-	if src_id == dst_id || !t.valid_node_id(dst_id) || t.a.nodes[dst_id].kind != .index || isnil(t.tc) {
+	if src_id == dst_id || !t.valid_node_id(dst_id) || isnil(t.tc)
+		|| t.a.nodes[dst_id].kind !in [.index, .selector] {
 		return
 	}
 	method := t.tc.resolved_call_name(src_id) or { return }
+	if t.a.nodes[dst_id].kind == .selector {
+		// The pass before compile-time execution bound the value already
+		// (see bind_explicit_generic_method_value).
+		if isnil(t.tc.fork_overlay) {
+			t.tc.remember_method_value_call(dst_id, method)
+		} else {
+			t.set_generated_resolved_call(dst_id, method)
+		}
+		return
+	}
 	if method !in t.tc.fn_generic_params { return }
 	typ := t.fn_value_type_name(src_id) or { return }
 	if !t.generic_arg_is_unresolved(typ) {
