@@ -604,8 +604,8 @@ fn test_the_cache_key_covers_vflags() {
 	}
 	compiler_baseline := tool_cache_key(vexe, 'v3_full', [source], ['-all-backends'], optional)
 	os.setenv('VFLAGS', flags.join(' '), true)
-	assert tool_build_environment('vdemo', false)['VFLAGS'] == ''
-	assert tool_build_environment('v3_full', true)['VFLAGS'] == ''
+	assert tool_build_environment('vdemo')['VFLAGS'] == ''
+	assert tool_build_environment('v3_full', optional_compiler: true)['VFLAGS'] == ''
 	merged := merged_v_args()#[..flags.len]
 	assert merged == flags
 	assert tool_cache_key(vexe, 'vdemo', [source], external_tool_build_args('vdemo', merged)) == baseline
@@ -1424,7 +1424,7 @@ fn test_the_cache_key_covers_ambient_native_flags() {
 		os.setenv('ldflags', 'target-only.o', true)
 		assert os.getenv('CFLAGS') == '-DOPTIONAL_TARGET=1'
 		assert os.getenv('LDFLAGS') == 'target-only.o'
-		assert tool_build_environment('v3_full', true).keys().all(it.to_upper_ascii() !in [
+		assert tool_build_environment('v3_full', optional_compiler: true).keys().all(it.to_upper_ascii() !in [
 			'CFLAGS',
 			'LDFLAGS',
 		])
@@ -1457,7 +1457,7 @@ fn test_the_test_runner_is_built_without_the_coverage_folder() {
 		os.setenv('VCOVDIR', folder, true)
 		runner := tool in tools_built_without_coverage
 		assert (tool_cache_key(vexe, tool, [source], []) == baseline) == runner, tool
-		assert (tool_build_environment(tool, false)['VCOVDIR'] or { '' } == '') == runner, tool
+		assert (tool_build_environment(tool)['VCOVDIR'] or { '' } == '') == runner, tool
 	}
 	assert tools_built_without_coverage == ['vtest', 'vtest-self']
 }
@@ -1495,7 +1495,10 @@ fn test_the_test_session_runners_are_built_without_target_c_flags() {
 		for name in optional_compiler_target_flags {
 			os.setenv(name, '-O0 -fsanitize=address,leak', true)
 			assert (tool_cache_key(vexe, tool, [source], []) == baseline) == session, '${tool} ${name}'
-			assert (tool_build_environment(tool, false)[name] or { '' } == '') == session, '${tool} ${name}'
+			assert (tool_build_environment(tool)[name] or { '' } == '') == session, '${tool} ${name}'
+			// The fallback build gets them, so they are also part of its identity.
+			assert tool_cache_key(vexe, tool, [source], [], caller_flags: true) != baseline, '${tool} ${name}'
+			assert tool_build_environment(tool, caller_flags: true)[name] == '-O0 -fsanitize=address,leak', '${tool} ${name}'
 			os.setenv(name, '', true)
 		}
 	}

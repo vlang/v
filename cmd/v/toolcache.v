@@ -57,11 +57,22 @@ struct ToolCacheEntry {
 	// the compiler flags that `binary` was produced with
 	build_args        []string
 	optional_compiler bool
+	// set when a test session runner is built with the caller's own options
+	caller_flags bool
 }
 
 @[params]
 struct ToolCacheBuildOptions {
 	optional_compiler bool
+	// builds a test session runner with the `CFLAGS` and `LDFLAGS` of the caller, which it is
+	// otherwise built without; see `test_session_fallback_build_args`
+	caller_flags bool
+}
+
+// omits_target_c_flags reports whether a tool is built without `CFLAGS` and `LDFLAGS`, which
+// describe the programs that the tool compiles and not the tool itself.
+fn (options ToolCacheBuildOptions) omits_target_c_flags(tool_name string) bool {
+	return options.optional_compiler || (tool_name in test_session_tools && !options.caller_flags)
 }
 
 // tool_exe_suffix returns the platform specific executable suffix.
@@ -473,10 +484,10 @@ const optional_compiler_target_flags = ['CFLAGS', 'LDFLAGS']
 const tools_built_without_coverage = ['vtest', 'vtest-self']
 
 // test_session_tools are the `cmd/tools/` programs that start a test session for the compiler
-// options in their prefix. They compile and run programs with those options, which they receive
-// again as runtime arguments. `-cflags`, `-ldflags` and `CFLAGS`/`LDFLAGS` describe the programs
+// options in their prefix. `-cflags`, `-ldflags` and `CFLAGS`/`LDFLAGS` describe the programs
 // under test, not the session runner itself: building the runner with sanitizer flags makes a
 // sanitizer report the runner's own allocations and emit misleading target coverage.
+// `external_tool_runtime_args` decides which runners also receive the prefix at run time.
 const test_session_tools = ['vtest', 'vtest-self', 'vtest-cleancode', 'vtest-fmt', 'vtest-all',
 	'vbuild-examples', 'vbuild-tools', 'vbuild-vbinaries']
 
@@ -510,8 +521,7 @@ fn tool_cache_key(vexe string, tool_name string, tool_sources []string, build_ar
 	// anywhere else in the identity. A tool first built with a sanitizer, an extra macro or a
 	// coverage directory must not be handed back once that setting is gone.
 	for name in ambient_build_variables {
-		if (options.optional_compiler || tool_name in test_session_tools)
-			&& name in optional_compiler_target_flags {
+		if name in optional_compiler_target_flags && options.omits_target_c_flags(tool_name) {
 			continue
 		}
 		if name == 'VCOVDIR' && tool_name in tools_built_without_coverage {
@@ -568,6 +578,7 @@ fn tool_cache_entry(vexe string, vroot string, tool_name string, tool_source str
 		unbuildable_manifest: os.join_path(entry_dir, 'unbuildable.inputs')
 		build_args:           cached_args
 		optional_compiler:    options.optional_compiler
+		caller_flags:         options.caller_flags
 	}
 }
 
@@ -1334,11 +1345,11 @@ const tool_cache_build_lock_wait = 30 * time.minute
 
 // tool_build_environment keeps target link inputs out of the host compiler bootstrap and out of
 // the test session runners, and coverage out of the test runners.
-fn tool_build_environment(tool_name string, optional_compiler bool) map[string]string {
+fn tool_build_environment(tool_name string, options ToolCacheBuildOptions) map[string]string {
 	mut environment := os.environ()
 	// A tool build already has any VFLAGS it needs in its explicit arguments.
 	environment['VFLAGS'] = ''
-	if optional_compiler || tool_name in test_session_tools {
+	if options.omits_target_c_flags(tool_name) {
 		delete_environment_variables(mut environment, optional_compiler_target_flags)
 	}
 	if tool_name in tools_built_without_coverage {
@@ -1402,7 +1413,10 @@ fn build_tool_binary(vexe string, entry ToolCacheEntry) !string {
 	build_args << ['-dump-files', dumped, '-o', staged, entry.source]
 	mut process := os.new_process(vexe)
 	process.set_args(build_args)
-	process.set_environment(tool_build_environment(entry.name, entry.optional_compiler))
+	process.set_environment(tool_build_environment(entry.name,
+		optional_compiler: entry.optional_compiler
+		caller_flags:      entry.caller_flags
+	))
 	process.set_redirect_stdio_merged()
 	// Drain the pipe while the child is still running. Waiting first deadlocks as soon as
 	// the build produces more output than the pipe buffer holds -- a few hundred V

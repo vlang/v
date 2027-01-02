@@ -725,7 +725,8 @@ fn test_test_session_runners_are_built_without_the_test_target_flags() {
 		assert external_tool_compile_args(tool, ['-ldflags', '-fsanitize=address', '-race']) == []string{}, tool
 		assert external_tool_compile_args(tool, ['-prealloc', '-d', 'track_heap', '-d',
 			'track_heap_test_stub']) == []string{}, tool
-		assert external_tool_compile_args(tool, ['-d', 'vrace', '-d', 'prealloc_stats']) == []string{}, tool
+		assert external_tool_compile_args(tool, ['-d', 'vrace', '-d', 'prealloc_stats', '-d',
+			'prealloc_trace_malloc']) == []string{}, tool
 	}
 	// A define that is not an allocator or heap-tracking switch stays in the runner build.
 	assert external_tool_compile_args('vtest', ['-d', 'custom_flag', '-d', '-track_heap']) == [
@@ -749,6 +750,33 @@ fn test_test_session_runners_are_built_without_the_test_target_flags() {
 		'test',
 		'one_test.v',
 	]
+}
+
+fn test_test_session_fallback_build_keeps_the_flags_of_the_caller() {
+	mut previous := map[string]string{}
+	for name in optional_compiler_target_flags {
+		previous[name] = os.getenv(name)
+		os.setenv(name, '', true)
+	}
+	defer {
+		for name, value in previous {
+			os.setenv(name, value, true)
+		}
+	}
+	prefix := ['-check', '-g', '-gc', 'none', '-cflags', '--sysroot=/opt/sdk', '-b', 'js', '-arch',
+		'arm64']
+	for tool in test_session_tools {
+		// Backend and target options still describe only the tests.
+		assert test_session_fallback_build_args(tool, prefix)? == ['-g', '-gc', 'none', '-cflags',
+			'--sysroot=/opt/sdk'], tool
+		// A second build with the same flags would only fail again.
+		assert test_session_fallback_build_args(tool, ['-g', '-cc', 'gcc', '-b', 'js']) == none, tool
+		assert test_session_fallback_build_args(tool, ['-cc', 'musl-gcc']) == none, tool
+	}
+	assert test_session_fallback_build_args('vfmt', prefix) == none
+	os.setenv('LDFLAGS', '-L/opt/sdk/lib', true)
+	assert test_session_fallback_build_args('vtest', ['-g'])? == ['-g']
+	assert test_session_fallback_build_args('vfmt', ['-g']) == none
 }
 
 fn test_test_session_runner_keeps_the_c_allocator_for_a_musl_target_compiler() {
