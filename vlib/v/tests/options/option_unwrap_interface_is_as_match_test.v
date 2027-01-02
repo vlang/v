@@ -268,3 +268,275 @@ fn test_interpolate_variant_of_unwrapped_option_of_sum_type() {
 	assert sum_text_match(yes) == 'inner UnwrapInner(true)'
 	assert sum_text_match(none) == 'none'
 }
+
+interface UnwrapNamed {
+	name string
+}
+
+// UnwrapSolo is a variant of no sum type, UnwrapShared is one of a sum type that the
+// tested option has nothing to do with.
+struct UnwrapSolo {
+	name  string
+	extra string
+}
+
+struct UnwrapShared {
+	name  string
+	extra string
+}
+
+type UnwrapUnrelated = UnwrapShared | int
+
+struct UnwrapNone {
+	id int
+}
+
+fn solo_nested(a ?UnwrapAny) string {
+	if a != none {
+		if a is UnwrapNamed {
+			if a is UnwrapSolo {
+				return '${a.name}:${a.extra}'
+			}
+			return 'named:${a.name}'
+		}
+		return 'unnamed'
+	}
+	return 'none'
+}
+
+fn solo_chained(a ?UnwrapAny) string {
+	if a != none && a is UnwrapNamed && a is UnwrapSolo && a.extra.len > 0 {
+		return '${a.name}:${a.extra}'
+	}
+	return 'no'
+}
+
+fn solo_inner_chained(a ?UnwrapAny) string {
+	if a != none {
+		if a is UnwrapNamed && a is UnwrapSolo {
+			return '${a.name}:${a.extra}'
+		}
+	}
+	return 'no'
+}
+
+fn solo_match(a ?UnwrapAny) string {
+	if a != none {
+		if a is UnwrapNamed {
+			return match a {
+				UnwrapSolo { '${a.name}:${a.extra}' }
+				else { 'other' }
+			}
+		}
+	}
+	return 'no'
+}
+
+fn solo_as(a ?UnwrapAny) string {
+	if a != none {
+		if a is UnwrapNamed {
+			return (a as UnwrapSolo).extra
+		}
+	}
+	return 'no'
+}
+
+fn shared_nested(a ?UnwrapAny) string {
+	if a != none {
+		if a is UnwrapNamed {
+			if a is UnwrapShared {
+				return '${a.name}:${a.extra}'
+			}
+			return 'named:${a.name}'
+		}
+		return 'unnamed'
+	}
+	return 'none'
+}
+
+fn shared_chained(a ?UnwrapAny) string {
+	if a != none && a is UnwrapNamed && a is UnwrapShared && a.extra.len > 0 {
+		return '${a.name}:${a.extra}'
+	}
+	return 'no'
+}
+
+fn shared_inner_chained(a ?UnwrapAny) string {
+	if a != none {
+		if a is UnwrapNamed && a is UnwrapShared {
+			return '${a.name}:${a.extra}'
+		}
+	}
+	return 'no'
+}
+
+fn shared_match(a ?UnwrapAny) string {
+	if a != none {
+		if a is UnwrapNamed {
+			return match a {
+				UnwrapShared { '${a.name}:${a.extra}' }
+				else { 'other' }
+			}
+		}
+	}
+	return 'no'
+}
+
+fn shared_as(a ?UnwrapAny) string {
+	if a != none {
+		if a is UnwrapNamed {
+			return (a as UnwrapShared).extra
+		}
+	}
+	return 'no'
+}
+
+fn solo_field_nested(h UnwrapHolder) string {
+	if h.value != none {
+		if h.value is UnwrapNamed {
+			if h.value is UnwrapSolo {
+				return '${h.value.name}:${h.value.extra}'
+			}
+			return 'named:${h.value.name}'
+		}
+		return 'unnamed'
+	}
+	return 'none'
+}
+
+fn solo_field_chained(h UnwrapHolder) string {
+	if h.value != none && h.value is UnwrapNamed && h.value is UnwrapSolo && h.value.extra.len > 0 {
+		return '${h.value.name}:${h.value.extra}'
+	}
+	return 'no'
+}
+
+fn solo_field_inner_chained(h UnwrapHolder) string {
+	if h.value != none {
+		if h.value is UnwrapNamed && h.value is UnwrapSolo {
+			return '${h.value.name}:${h.value.extra}'
+		}
+	}
+	return 'no'
+}
+
+fn solo_field_match(h UnwrapHolder) string {
+	if h.value != none {
+		if h.value is UnwrapNamed {
+			return match h.value {
+				UnwrapSolo { '${h.value.name}:${h.value.extra}' }
+				else { 'other' }
+			}
+		}
+	}
+	return 'no'
+}
+
+fn solo_field_as(h UnwrapHolder) string {
+	if h.value != none {
+		if h.value is UnwrapNamed {
+			return (h.value as UnwrapSolo).extra
+		}
+	}
+	return 'no'
+}
+
+fn shared_field_nested(h UnwrapHolder) string {
+	if h.value != none {
+		if h.value is UnwrapNamed {
+			if h.value is UnwrapShared {
+				return '${h.value.name}:${h.value.extra}'
+			}
+			return 'named:${h.value.name}'
+		}
+		return 'unnamed'
+	}
+	return 'none'
+}
+
+fn shared_field_chained(h UnwrapHolder) string {
+	if h.value != none && h.value is UnwrapNamed && h.value is UnwrapShared && h.value.extra.len > 0 {
+		return '${h.value.name}:${h.value.extra}'
+	}
+	return 'no'
+}
+
+fn shared_field_inner_chained(h UnwrapHolder) string {
+	if h.value != none {
+		if h.value is UnwrapNamed && h.value is UnwrapShared {
+			return '${h.value.name}:${h.value.extra}'
+		}
+	}
+	return 'no'
+}
+
+fn shared_field_match(h UnwrapHolder) string {
+	if h.value != none {
+		if h.value is UnwrapNamed {
+			return match h.value {
+				UnwrapShared { '${h.value.name}:${h.value.extra}' }
+				else { 'other' }
+			}
+		}
+	}
+	return 'no'
+}
+
+fn shared_field_as(h UnwrapHolder) string {
+	if h.value != none {
+		if h.value is UnwrapNamed {
+			return (h.value as UnwrapShared).extra
+		}
+	}
+	return 'no'
+}
+
+// A test after `a is OtherInterface` still reads the payload of the unwrapped option.
+fn test_struct_test_after_interface_test_on_unwrapped_option() {
+	_ := UnwrapUnrelated(1)
+	solo := UnwrapAny(UnwrapSolo{'ann', 'x'})
+	shared := UnwrapAny(UnwrapShared{'bob', 'y'})
+	unnamed := UnwrapAny(UnwrapNone{1})
+	assert solo_nested(solo) == 'ann:x'
+	assert solo_field_nested(UnwrapHolder{ plain: 1, value: solo }) == 'ann:x'
+	assert solo_nested(shared) == 'named:bob'
+	assert solo_field_nested(UnwrapHolder{ plain: 1, value: shared }) == 'named:bob'
+	assert solo_chained(solo) == 'ann:x'
+	assert solo_field_chained(UnwrapHolder{ plain: 1, value: solo }) == 'ann:x'
+	assert solo_chained(shared) == 'no'
+	assert solo_field_chained(UnwrapHolder{ plain: 1, value: shared }) == 'no'
+	assert solo_inner_chained(solo) == 'ann:x'
+	assert solo_field_inner_chained(UnwrapHolder{ plain: 1, value: solo }) == 'ann:x'
+	assert solo_inner_chained(shared) == 'no'
+	assert solo_field_inner_chained(UnwrapHolder{ plain: 1, value: shared }) == 'no'
+	assert solo_match(solo) == 'ann:x'
+	assert solo_field_match(UnwrapHolder{ plain: 1, value: solo }) == 'ann:x'
+	assert solo_match(shared) == 'other'
+	assert solo_field_match(UnwrapHolder{ plain: 1, value: shared }) == 'other'
+	assert solo_as(solo) == 'x'
+	assert solo_field_as(UnwrapHolder{ plain: 1, value: solo }) == 'x'
+	assert solo_nested(unnamed) == 'unnamed'
+	assert solo_nested(none) == 'none'
+	assert solo_chained(none) == 'no'
+	assert shared_nested(shared) == 'bob:y'
+	assert shared_field_nested(UnwrapHolder{ plain: 1, value: shared }) == 'bob:y'
+	assert shared_nested(solo) == 'named:ann'
+	assert shared_field_nested(UnwrapHolder{ plain: 1, value: solo }) == 'named:ann'
+	assert shared_chained(shared) == 'bob:y'
+	assert shared_field_chained(UnwrapHolder{ plain: 1, value: shared }) == 'bob:y'
+	assert shared_chained(solo) == 'no'
+	assert shared_field_chained(UnwrapHolder{ plain: 1, value: solo }) == 'no'
+	assert shared_inner_chained(shared) == 'bob:y'
+	assert shared_field_inner_chained(UnwrapHolder{ plain: 1, value: shared }) == 'bob:y'
+	assert shared_inner_chained(solo) == 'no'
+	assert shared_field_inner_chained(UnwrapHolder{ plain: 1, value: solo }) == 'no'
+	assert shared_match(shared) == 'bob:y'
+	assert shared_field_match(UnwrapHolder{ plain: 1, value: shared }) == 'bob:y'
+	assert shared_match(solo) == 'other'
+	assert shared_field_match(UnwrapHolder{ plain: 1, value: solo }) == 'other'
+	assert shared_as(shared) == 'y'
+	assert shared_field_as(UnwrapHolder{ plain: 1, value: shared }) == 'y'
+	assert shared_nested(unnamed) == 'unnamed'
+	assert shared_nested(none) == 'none'
+	assert shared_chained(none) == 'no'
+}
