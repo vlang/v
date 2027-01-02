@@ -106,12 +106,12 @@ fn test_handle_raw_malformed_request_line_is_400_with_body() {
 }
 
 fn test_handle_raw_head_dispatches_without_a_panic() {
-	// HEAD is accepted by the request-line parser and routed like any other
-	// method; this route only allows GET, so the dispatcher answers 405 with
-	// an `Allow` header instead of panicking on the unexpected method.
+	// HEAD is accepted by the request-line parser and served by the GET route:
+	// the response advertises the length GET would send but carries no payload.
 	resp := raw_app_response('HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
-	assert resp.status_code == int(http.Status.method_not_allowed)
-	assert resp.header.get_custom('Allow') or { '' }.contains('GET')
+	assert resp.status_code == int(http.Status.ok)
+	assert resp.body == ''
+	assert resp.header.get(.content_length) or { '' } == 'home'.len.str()
 }
 
 @['/file']

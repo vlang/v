@@ -828,7 +828,7 @@ fn test_teardown_runs_for_a_wrong_method() {
 	mut app := TeardownApp{}
 	ctx := render_teardown(mut app, '/only-get', .post)!
 	assert ctx.res.status_code == int(http.Status.method_not_allowed)
-	assert ctx.res.header.get(.allow) or { '' } == 'GET'
+	assert ctx.res.header.get(.allow) or { '' } == 'GET,HEAD'
 	assert drain_teardown_events() == ['before', 'teardown']
 }
 

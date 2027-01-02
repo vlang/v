@@ -601,6 +601,11 @@ from all handlers for the selected route pattern, including handlers whose path
 parameters use different names. Methods from other hosts or overlapping route
 patterns are excluded. A path with no matching route still answers `404 Not Found`.
 
+A `HEAD` request is handled by the matching `GET` route when no route declares
+`HEAD` itself: the handler runs as it does for `GET`, but the response carries
+only the headers, with the `Content-Length` a `GET` would send. Route middleware
+registered for `GET` also runs for `HEAD`, and `Allow` lists `HEAD` next to `GET`.
+
 ### Custom not found page
 
 You can implement a `not_found` endpoint that is called when a request is made, and no
