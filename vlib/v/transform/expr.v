@@ -361,7 +361,10 @@ fn (mut t Transformer) transform_infix_array_ops(_id NodeId, node Node) ?NodeId 
 	if rhs_is_array_ptr && is_pointer_type(t.node_type(new_rhs)) {
 		new_rhs = t.make_prefix(.mul, new_rhs)
 	}
-	eq_call := if t.array_elem_needs_element_eq(elem_type) {
+	mut literal_drops := []NodeId{}
+	new_lhs = t.free_compared_scalar_literal(lhs_id, new_lhs, elem_type, lhs_type, mut literal_drops)
+	new_rhs = t.free_compared_scalar_literal(rhs_id, new_rhs, elem_type, rhs_type, mut literal_drops)
+	mut eq_call := if t.array_elem_needs_element_eq(elem_type) {
 		t.make_array_elementwise_eq_call(new_lhs, new_rhs, elem_type, lhs_type, rhs_type, node)
 	} else if is_array_type(elem_type) {
 		t.make_call_typed('__v_array_eq_array', [new_lhs, new_rhs,
@@ -370,6 +373,9 @@ fn (mut t Transformer) transform_infix_array_ops(_id NodeId, node Node) ?NodeId 
 		t.make_call_typed('__v_array_eq_string', [new_lhs, new_rhs], flat.source_type_bool)
 	} else {
 		t.make_call_typed('__v_array_eq_raw', [new_lhs, new_rhs, t.make_sizeof_type(elem_type)], flat.source_type_bool)
+	}
+	if literal_drops.len > 0 {
+		eq_call = t.finish_autofree_call_args(eq_call, flat.source_type_bool, literal_drops)
 	}
 	if node.op == .ne { return t.make_prefix(.not, eq_call) }
 	return eq_call
@@ -3645,6 +3651,31 @@ fn (t &Transformer) type_needs_semantic_eq(typ_id u32) bool {
 		return true
 	}
 	return t.struct_lookup_name(clean_id) != 0 || t.is_sum_type_name(clean_id)
+}
+
+// free_compared_scalar_literal stores `value`, the lowered array literal `source_id` of a
+// comparison, in a variable that is freed after the comparison. A literal of scalars that the C
+// generator can write on the stack needs no variable. Nothing else frees it with -autofree.
+// A failed assert prints its operands, so a literal that is one of them is freed after the assert.
+// A comparison in an assert that the build removes stays in its condition, which never runs.
+fn (mut t Transformer) free_compared_scalar_literal(source_id NodeId, value NodeId, elem_type u32, typ u32, mut drops []NodeId) NodeId {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_removed_assert
+		|| !is_array_type(typ) {
+		return value
+	}
+	source := t.node_value(t.unwrap_parens(source_id))
+	if source.kind != .array_literal || source.children_count == 0
+		|| t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type))
+		|| (t.node_value(value).kind == .array_literal && !t.array_elem_needs_element_eq(elem_type)) {
+		return value
+	}
+	side := if t.assert_watch.active { t.assert_watch.ids.index(int(source_id)) } else { -1 }
+	if side >= 0 {
+		arg := t.materialize_autofree_call_arg(value, typ, mut t.assert_drops)
+		t.assert_watch.results[side] = int(arg)
+		return arg
+	}
+	return t.materialize_autofree_call_arg(value, typ, mut drops)
 }
 
 fn (mut t Transformer) make_array_elementwise_eq_call(lhs NodeId, rhs NodeId, elem_type_id u32, lhs_type_id u32, rhs_type_id u32, src Node) NodeId {

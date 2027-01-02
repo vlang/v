@@ -351,6 +351,7 @@ mut:
 	monomorph_error_seen                map[string]bool
 	in_spawn_expr                       bool
 	in_defer_body                       bool
+	in_removed_assert                   bool // the C generator leaves out the assert that is being lowered
 	has_spawn_expr                      bool
 	discarded_aggregate_spawns          map[int]bool
 	in_const_init                       bool
@@ -13782,6 +13783,8 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	old_manualfree := t.cur_fn_manualfree
 	old_in_defer_body := t.in_defer_body
 	t.in_defer_body = false
+	old_in_removed_assert := t.in_removed_assert
+	t.in_removed_assert = false
 	old_value_semantics := t.cur_fn_value_semantics
 	t.cur_fn_is_generic = if t.skip_generics {
 		false
@@ -14068,6 +14071,7 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	t.cur_fn_is_generic = old_is_generic
 	t.cur_fn_manualfree = old_manualfree
 	t.in_defer_body = old_in_defer_body
+	t.in_removed_assert = old_in_removed_assert
 	t.cur_fn_value_semantics = old_value_semantics
 	t.cur_fn_receiver_name = old_receiver_name_id
 	t.cur_fn_source_file = old_source_file
@@ -24660,6 +24664,10 @@ fn (mut t Transformer) transform_assert_stmt(id NodeId, node Node) []NodeId {
 		return []NodeId{}
 	}
 	if node.children_count == 0 { return [id] }
+	old_in_removed_assert := t.in_removed_assert
+	t.in_removed_assert = old_in_removed_assert
+		|| (!isnil(t.tc) && t.tc.removes_asserts_of(t.cur_file))
+	defer { t.in_removed_assert = old_in_removed_assert }
 	cond_id := t.first_child(node)
 	cond := t.node_value(cond_id)
 	mut condition_type := flat.source_type_bool

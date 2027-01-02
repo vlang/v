@@ -12680,7 +12680,12 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 	// The literal becomes a function of its own, also when it is written in a `defer` body.
 	old_in_defer_body := t.in_defer_body
 	t.in_defer_body = false
-	defer { t.in_defer_body = old_in_defer_body }
+	old_in_removed_assert := t.in_removed_assert
+	t.in_removed_assert = false
+	defer {
+		t.in_defer_body = old_in_defer_body
+		t.in_removed_assert = old_in_removed_assert
+	}
 	name := t.new_fn_literal_name()
 	if !isnil(t.tc) {
 		ownership_name := t.tc.ownership_fn_literal_cleanup_name(_id, t.cur_fn_name, t.cur_module)
