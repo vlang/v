@@ -688,6 +688,41 @@ fn test_parallel_escape_precheck_preserves_candidate_across_local_type_decl() {
 	}
 }
 
+fn test_parallel_item_range_extends_past_synthetic_type_decls_only() {
+	// Cover both the checker's top-level index and the one rebuilt without it.
+	for use_checker_index in [true, false] {
+		mut a := flat.FlatAst.new()
+		a.add_node(flat.Node{ kind: .file, value: 'main.v' })
+		first_body := int(a.add_node(flat.Node{ kind: .ident, value: 'before_local' }))
+		local_decl := int(a.add_node(flat.Node{ kind: .struct_decl, value: 'Local@local@first' }))
+		a.add_node(flat.Node{ kind: .ident, value: 'before_anon' })
+		anon_decl := int(a.add_node(flat.Node{ kind: .struct_decl, value: 'AnonStruct_1' }))
+		first_fn := int(a.add_node(flat.Node{ kind: .fn_decl, value: 'first' }))
+		top_level_decl := int(a.add_node(flat.Node{ kind: .struct_decl, value: 'TopLevel' }))
+		second_body := int(a.add_node(flat.Node{ kind: .ident, value: 'after_top_level' }))
+		second_fn := int(a.add_node(flat.Node{ kind: .fn_decl, value: 'second' }))
+		mut tc := types.TypeChecker.new(&a)
+		if use_checker_index {
+			tc.top_level_idx = [i32(0), local_decl, anon_decl, first_fn, top_level_decl, second_fn]
+			tc.top_level_idx_nodes_len = a.nodes.len
+			tc.synthetic_top_level_type_ids = [local_decl, anon_decl]
+		}
+		mut t := new_transformer(mut a, &tc, {
+			'first':  true
+			'second': true
+		})
+		t.transformed_fns = []bool{len: t.a.nodes.len}
+
+		pure := t.transform_serial_then_collect_pure([]int{})
+
+		assert pure.len == 2
+		assert pure[0].fn_idx == first_fn
+		assert pure[0].range_lo == first_body, 'use_checker_index: ${use_checker_index}'
+		assert pure[1].fn_idx == second_fn
+		assert pure[1].range_lo == second_body, 'use_checker_index: ${use_checker_index}'
+	}
+}
+
 fn test_struct_lookup_name_prefers_selected_struct_over_imported_enum_short_name() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)

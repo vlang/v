@@ -69,11 +69,19 @@ mut:
 	cabi_scratch int = -1
 	// explicit_exports holds the names that `@[export]` attributes request.
 	explicit_exports map[string]bool
+	// start_on_instantiation runs the entry point without a call of `_start`.
+	start_on_instantiation bool
 }
 
 // set_wasm_cabi enables canonical-ABI wrappers for exported string params.
 pub fn (mut g SSAGen) set_wasm_cabi(v bool) {
 	g.wasm_cabi = v
+}
+
+// set_start_on_instantiation makes the module run its `init` functions and `main` when it is
+// instantiated, for hosts that cannot call `_start`.
+pub fn (mut g SSAGen) set_start_on_instantiation(v bool) {
+	g.start_on_instantiation = v
 }
 
 // declare_explicit_exports records the export names that `@[export]` attributes
@@ -305,7 +313,8 @@ pub fn (mut g SSAGen) gen() ! {
 	entry_index := g.mod.add_func(entry_type, [], entry.bytes)
 	if g.main_fn.len > 0 {
 		g.mod.add_export('_start', export_func, entry_index)
-	} else if g.init_fns.len > 0 {
+	}
+	if g.start_on_instantiation || (g.main_fn.len == 0 && g.init_fns.len > 0) {
 		g.mod.set_start(entry_index)
 	}
 	if g.data.len > 0 {
@@ -480,9 +489,14 @@ fn (mut g SSAGen) emit_cabi_wrapper(inner_idx int, fid int) int {
 	return g.mod.add_func(ti, locals, c.bytes)
 }
 
+// compile returns the bytes of the generated module.
+pub fn (g &SSAGen) compile() []u8 {
+	return g.mod.compile()
+}
+
 // write writes the generated module to path.
 pub fn (g &SSAGen) write(path string) ! {
-	os.write_file_array(path, g.mod.compile())!
+	os.write_file_array(path, g.compile())!
 }
 
 // warnings_list returns non-fatal export diagnostics.

@@ -1,0 +1,6 @@
+package example:greeter;
+
+world greeter {
+	export add-one: func(x: u32) -> u32;
+	export greet: func(name: string) -> string;
+}

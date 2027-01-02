@@ -75,6 +75,14 @@ fn test_eager_discovery_leaves_skipped_backend_modules_to_the_resolver() {
 	assert eager_discovered_paths(root, app_file, []string{}) == ['gate', 'v.eval']
 	// `skip_eval` drops the gated import, so only the parser may still ask for v.eval.
 	assert eager_discovered_paths(root, app_file, ['skip_eval']) == ['gate']
+
+	// -b wasm -component also needs a module outside of `v.gen`.
+	wit_file := os.join_path(root, 'wit', 'wit.v')
+	os.mkdir_all(os.dir(wit_file))!
+	os.write_file(gate_file, 'module gate\n\n\$if !skip_wasm ? {\n\timport wit\n}\n')!
+	os.write_file(wit_file, 'module wit\n')!
+	assert eager_discovered_paths(root, app_file, []string{}) == ['gate', 'wit']
+	assert eager_discovered_paths(root, app_file, ['skip_wasm']) == ['gate']
 }
 
 fn test_source_imports_fast_tracks_nested_interpolation_strings() {
