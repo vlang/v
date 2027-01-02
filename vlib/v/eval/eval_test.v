@@ -4108,3 +4108,59 @@ fn test_eval_compare_values_operand_pairs() {
 	assert e.compare_values(Value('1.5'), Value(i64(1))) == 1
 	assert e.compare_values(Value(wrapped), Value(i64(1))) == -1
 }
+
+fn test_eval_index_or_and_if_guard_out_of_bounds() {
+	mut e := create()
+	e.run_text('
+fn at(list []int, i int) int {
+	return list[i] or { 7 }
+}
+
+fn at_return(list []int, i int) int {
+	x := list[i] or { return 99 }
+	return x + 1
+}
+
+fn at_guard(list []int, i int) int {
+	if x := list[i] {
+		return x
+	} else {
+		return 7
+	}
+}
+
+fn at_bool(list []bool, i int) bool {
+	return list[i] or { true }
+}
+
+fn at_str(s string, i int) u8 {
+	return s[i] or { `x` }
+}
+
+fn at_str_guard(s string, i int) int {
+	if c := s[i] {
+		return int(c)
+	}
+	return -1
+}
+
+fn at_fixed(a [2]int, i int) int {
+	return a[i] or { 9 }
+}
+
+fn main() {
+	println(at([1, 2], 1))
+	println(at([1, 2], 5))
+	println(at([1, 2], -1))
+	println(at_return([10, 20], 5))
+	println(at_guard([1, 2], 5))
+	println(at_bool([false, true], 0))
+	println(at_bool([false, true], 5))
+	println(int(at_str("abc", 5)))
+	println(at_str_guard("abc", 1))
+	println(at_str_guard("abc", 5))
+	println(at_fixed([10, 20]!, 5))
+}
+') or { panic(err) }
+	assert e.stdout() == '2\n7\n7\n99\n7\nfalse\ntrue\n120\n98\n-1\n9\n'
+}

@@ -52,3 +52,36 @@ fn test_comptime_fn_calls() {
 	assert $last[int]([2, 3, 5]) == 5
 	assert $last[string](['V', 'meta']) == 'meta'
 }
+
+fn at_or(list []int, i int) int {
+	return list[i] or { 7 }
+}
+
+fn at_guard(list []int, i int) int {
+	if x := list[i] {
+		return x
+	}
+	return 7
+}
+
+fn str_at_or(s string, i int) u8 {
+	return s[i] or { `x` }
+}
+
+fn fixed_at_or(a [2]int, i int) int {
+	return a[i] or { 9 }
+}
+
+fn test_comptime_fn_index_or_and_guard() {
+	assert at_or([1, 2], 1) == $at_or([1, 2], 1)
+	assert $at_or([1, 2], 1) == 2
+	assert at_or([1, 2], 5) == $at_or([1, 2], 5)
+	assert $at_or([1, 2], 5) == 7
+	assert $at_or([1, 2], -1) == 7
+	assert $at_guard([1, 2], 1) == 2
+	assert $at_guard([1, 2], 5) == 7
+	assert $str_at_or('abc', 1) == `b`
+	assert $str_at_or('abc', 5) == `x`
+	assert $fixed_at_or([10, 20]!, 1) == 20
+	assert $fixed_at_or([10, 20]!, 5) == 9
+}

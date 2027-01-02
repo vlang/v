@@ -2582,8 +2582,8 @@ fn (mut e Eval) set_index_value(container Value, index Value, value Value) !Valu
 	match container {
 		ArrayValue {
 			mut arr := container
-			idx := e.checked_index_value(index)!
-			if idx < 0 || idx >= arr.array_len() {
+			idx, ok := e.checked_index_in_bounds(index, arr.array_len(), false)!
+			if !ok {
 				return error('v.eval: array index out of bounds')
 			}
 			if arr.packed_type != 0 {
@@ -2796,7 +2796,11 @@ fn (mut e Eval) eval_condition_flow(id flat.NodeId) !FlowSignal {
 			if container_signal.kind != .normal {
 				return container_signal
 			}
-			container := flow_value(container_signal)
+			raw_container := flow_value(container_signal)
+			if !e.indexed_value_present(raw_container) {
+				return value_flow(Value(false))
+			}
+			container := e.unwrap_option_like(raw_container)
 			index_signal := if container is MapValue {
 				e.eval_expr_flow_expected(e.child(rhs_node, 1), container.key_type_name)!
 			} else {
@@ -2805,16 +2809,20 @@ fn (mut e Eval) eval_condition_flow(id flat.NodeId) !FlowSignal {
 			if index_signal.kind != .normal {
 				return index_signal
 			}
-			if container is MapValue {
-				value, found := e.map_lookup(container, flow_value(index_signal))
-				ok = found
-				bind_value = value
-				bind_type = container.value_type_name
-			} else {
-				value := e.index_value(container, flow_value(index_signal))!
-				ok = e.value_is_truthy(value)
-				bind_value = e.unwrap_option_like(value)
-				bind_type = e.guard_binding_type_name(rhs_id, value)
+			lookup := e.try_index_value(container, flow_value(index_signal),
+				rhs_node.op == .gated_index)!
+			ok = lookup.ok
+			if ok {
+				bind_value = e.unwrap_option_like(lookup.value)
+				bind_type = if container is MapValue && container.value_type_name != 0 {
+					if flat.source_type_shape(container.value_type_name).has(.optional) {
+						flat.source_type_syntax(container.value_type_name).raw_base()
+					} else {
+						container.value_type_name
+					}
+				} else {
+					e.guard_binding_type_name(rhs_id, lookup.value)
+				}
 			}
 		} else {
 			rhs_signal := e.eval_expr_flow(rhs_id)!
@@ -4828,7 +4836,7 @@ fn (mut e Eval) eval_index(id flat.NodeId, node &flat.Node) !Value {
 	} else {
 		e.eval_expr(e.child(node, 1))!
 	}
-	return e.index_value(container, index)
+	return e.index_value_checked(container, index, node.op == .gated_index)
 }
 
 fn (mut e Eval) eval_index_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
@@ -4870,24 +4878,54 @@ fn (mut e Eval) eval_index_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
 	if index_signal.kind != .normal {
 		return index_signal
 	}
-	return value_flow(e.index_value(container, flow_value(index_signal))!)
+	return value_flow(e.index_value_checked(container, flow_value(index_signal),
+		node.op == .gated_index)!)
 }
 
-fn (e &Eval) checked_index_value(index Value) !int {
-	if index is WideInteger && index.number.bit_len() >= sizeof(int) * 8 {
-		return error('v.eval: array index out of bounds')
+struct IndexedLookup {
+	value       Value
+	ok          bool
+	missing_key bool
+}
+
+fn (e &Eval) indexed_value_present(value Value) bool {
+	if value is VoidValue {
+		return false
 	}
-	return int(e.value_as_int(index)!)
+	if e.is_option_like_value(value) {
+		return e.value_is_truthy(value)
+	}
+	return true
+}
+
+fn (e &Eval) checked_index_in_bounds(index Value, length int, gated bool) !(int, bool) {
+	if index is WideInteger {
+		if (!gated && index.number.signum < 0) || index.number.bit_len() >= sizeof(int) * 8 {
+			return 0, false
+		}
+	}
+	mut raw := e.value_as_int(index)!
+	if gated && raw < 0 {
+		raw += i64(length)
+	}
+	if raw < 0 || raw >= i64(length) {
+		return 0, false
+	}
+	return int(raw), true
 }
 
 fn (mut e Eval) index_value(container Value, index Value) !Value {
+	return e.index_value_checked(container, index, false)
+}
+
+fn (mut e Eval) index_value_checked(container Value, index Value, gated bool) !Value {
 	match container {
 		ReferenceValue {
 			return e.reference_read(e.reference_offset(container, e.value_as_int(index)!)!)
 		}
 		ArrayValue {
-			idx := e.checked_index_value(index)!
-			if idx < 0 || idx >= container.array_len() {
+			idx, ok := e.checked_index_in_bounds(index, container.array_len(), gated)!
+			if !ok {
 				return error('v.eval: array index out of bounds')
 			}
 			return e.array_element_value(container, idx)
@@ -4901,14 +4939,68 @@ fn (mut e Eval) index_value(container Value, index Value) !Value {
 			return e.clone_storage_value(container.default_value)
 		}
 		string {
-			idx := e.checked_index_value(index)!
-			if idx < 0 || idx >= container.len {
+			idx, ok := e.checked_index_in_bounds(index, container.len, gated)!
+			if !ok {
 				return error('v.eval: string index out of bounds')
 			}
 			return Value(i64(container[idx]))
 		}
 		else {
 			return error('v.eval: unsupported index target `${e.runtime_type_name(container)}`')
+		}
+	}
+}
+
+fn (mut e Eval) try_index_value(container Value, index Value, gated bool) !IndexedLookup {
+	match container {
+		MapValue {
+			value, ok := e.map_lookup(container, e.adapt_value_to_type_name(index,
+				container.key_type_name))
+			if !ok {
+				return IndexedLookup{
+					value:       void_value()
+					ok:          false
+					missing_key: true
+				}
+			}
+			return IndexedLookup{
+				value: value
+				ok:    e.indexed_value_present(value)
+			}
+		}
+		ArrayValue {
+			idx, ok := e.checked_index_in_bounds(index, container.array_len(), gated)!
+			if !ok {
+				return IndexedLookup{
+					value: void_value()
+					ok:    false
+				}
+			}
+			value := e.array_element_value(container, idx)!
+			return IndexedLookup{
+				value: value
+				ok:    e.indexed_value_present(value)
+			}
+		}
+		string {
+			idx, ok := e.checked_index_in_bounds(index, container.len, gated)!
+			if !ok {
+				return IndexedLookup{
+					value: void_value()
+					ok:    false
+				}
+			}
+			return IndexedLookup{
+				value: Value(i64(container[idx]))
+				ok:    true
+			}
+		}
+		else {
+			value := e.index_value_checked(container, index, gated)!
+			return IndexedLookup{
+				value: value
+				ok:    e.indexed_value_present(value)
+			}
 		}
 	}
 }
@@ -5579,40 +5671,115 @@ fn (mut e Eval) eval_or_expr_flow(node &flat.Node) !FlowSignal {
 	return e.runtime_typed_expression_flow(signal, e.runtime_or_type(node))
 }
 
+fn (e &Eval) index_or_failure_value(or_op string, value Value, message string) Value {
+	if value is StructValue
+		&& (value.wrapper == .result || (!e.comptime_mode && value.type_name == eval_type_result)) {
+		return value
+	}
+	if or_op != '!' {
+		return void_value()
+	}
+	return StructValue{
+		type_name: eval_type_result
+		wrapper:   .result
+		fields:    {
+			'is_error': Value(true)
+			'err':      Value(StructValue{
+				type_name: if e.comptime_mode {
+					comptime_builtin_message_error
+				} else {
+					flat.source_type_id('MessageError')
+				}
+				fields:    {
+					'msg':  Value(message)
+					'code': Value(i64(0))
+				}
+			})
+			'data':     void_value()
+		}
+	}
+}
+
 fn (mut e Eval) eval_or_expr_flow_raw(node &flat.Node) !FlowSignal {
 	left_id := e.child(node, 0)
 	left_node := e.node(left_id)
-	if left_node.kind == .index && left_node.value != 'range' {
+	if left_node.kind == .index && left_node.value == 'range' && left_node.children_count > 0 {
 		container_signal := e.eval_expr_flow(e.child(left_node, 0))!
 		if container_signal.kind != .normal {
 			return container_signal
 		}
 		container := flow_value(container_signal)
-		if container is MapValue {
-			index_signal := e.eval_expr_flow_expected(e.child(left_node, 1),
-				container.key_type_name)!
-			if index_signal.kind != .normal {
-				return index_signal
-			}
-			value, ok := e.map_lookup(container, flow_value(index_signal))
-			if ok {
-				return value_flow(e.unwrap_option_like(value))
-			}
-			return e.eval_or_failure(node, container.default_value)
+		mut length := -1
+		match container {
+			ArrayValue { length = container.array_len() }
+			string { length = container.len }
+			else {}
 		}
-		index_signal := e.eval_expr_flow(e.child(left_node, 1))!
+		mut start_ok := true
+		mut start := i64(0)
+		if left_node.children_count > 1 && e.node(e.child(left_node, 1)).kind != .empty {
+			start_signal := e.eval_expr_flow(e.child(left_node, 1))!
+			if start_signal.kind != .normal {
+				return start_signal
+			}
+			start_val := flow_value(start_signal)
+			if start_val is WideInteger
+				&& (start_val.number.signum < 0 || start_val.number.bit_len() >= sizeof(int) * 8) {
+				start_ok = false
+			} else {
+				start = e.value_as_int(start_val)!
+			}
+		}
+		mut end_ok := true
+		mut end := i64(if length >= 0 { length } else { 0 })
+		if left_node.children_count > 2 && e.node(e.child(left_node, 2)).kind != .empty {
+			end_signal := e.eval_expr_flow(e.child(left_node, 2))!
+			if end_signal.kind != .normal {
+				return end_signal
+			}
+			end_val := flow_value(end_signal)
+			if end_val is WideInteger
+				&& (end_val.number.signum < 0 || end_val.number.bit_len() >= sizeof(int) * 8) {
+				end_ok = false
+			} else {
+				end = e.value_as_int(end_val)!
+			}
+		}
+		if length >= 0 && (!start_ok || !end_ok || start < 0 || end < start || end > i64(length)) {
+			return e.eval_or_failure(node, e.index_or_failure_value(node.value, void_value(), ''))
+		}
+		return value_flow(e.slice_expression_value(left_id, left_node, container, int(start),
+			int(end))!)
+	}
+	if left_node.kind == .index && left_node.value != 'range' && left_node.children_count > 1 {
+		container_signal := e.eval_expr_flow(e.child(left_node, 0))!
+		if container_signal.kind != .normal {
+			return container_signal
+		}
+		raw_container := flow_value(container_signal)
+		if !e.indexed_value_present(raw_container) {
+			return e.eval_or_failure(node, e.index_or_failure_value(node.value, raw_container, ''))
+		}
+		container := e.unwrap_option_like(raw_container)
+		index_signal := if container is MapValue {
+			e.eval_expr_flow_expected(e.child(left_node, 1), container.key_type_name)!
+		} else {
+			e.eval_expr_flow(e.child(left_node, 1))!
+		}
 		if index_signal.kind != .normal {
 			return index_signal
 		}
 		index := flow_value(index_signal)
-		if !e.value_is_truthy(index) {
-			return e.eval_or_failure(node, index)
+		if container !is MapValue && !e.indexed_value_present(index) {
+			return e.eval_or_failure(node, e.index_or_failure_value(node.value, index, ''))
 		}
-		value := e.index_value(container, e.unwrap_option_like(index))!
-		if e.value_is_truthy(value) {
-			return value_flow(e.unwrap_option_like(value))
+		lookup_index := if container is MapValue { index } else { e.unwrap_option_like(index) }
+		lookup := e.try_index_value(container, lookup_index, left_node.op == .gated_index)!
+		if lookup.ok {
+			return value_flow(e.unwrap_option_like(lookup.value))
 		}
-		return e.eval_or_failure(node, value)
+		failure_msg := if lookup.missing_key { 'map key does not exist' } else { '' }
+		return e.eval_or_failure(node, e.index_or_failure_value(node.value, lookup.value, failure_msg))
 	}
 	left_signal := e.eval_expr_flow(left_id)!
 	if left_signal.kind != .normal {
