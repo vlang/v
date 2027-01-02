@@ -2006,6 +2006,8 @@ fn (mut t Transformer) clone_fixed_array_slice_projection(source_id NodeId, valu
 // which were introduced after the checker recorded ordinary projection ownership.
 // Call-time borrowed arguments use clone_borrowed_projection instead.
 fn (mut t Transformer) clone_borrowed_storage_projection(source_id NodeId, value NodeId, typ_id u32) NodeId {
+	// Without the ownership checker no type requires destruction: nothing is cloned.
+	if !ownership_checker_compiled() { return value }
 	if t.is_owned_array_storage_value(value) { return value }
 	cloned := t.clone_borrowed_projection(source_id, value, typ_id)
 	if cloned != value { return cloned }
@@ -2163,6 +2165,7 @@ fn (mut t Transformer) clone_owned_array_storage_value(value NodeId, typ_id u32,
 }
 
 fn (mut t Transformer) clone_owned_array_storage_value_with_pointer_borrow(value NodeId, typ_id u32, clone_owned_value bool, preserve_managed_pointer bool) NodeId {
+	if !ownership_checker_compiled() { return value }
 	if t.is_owned_array_storage_value(value) { return value }
 	resolved_type := t.comptime_normalize_type_alias_chain(typ_id)
 	resolved_type_shape := source_type_shape(resolved_type)
