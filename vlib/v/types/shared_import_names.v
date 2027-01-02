@@ -7,6 +7,8 @@ import v.flat
 // that means different modules in the program. The text of a type is also read in other files,
 // where the imports give such a name another meaning. A name that stays in a type is then the
 // full path of the module, as in `[zone.limit]u8` for a module at the top of the project.
+// It also writes the full names of the types that an import selects and another file of the
+// importing module hides, see qualify_shadowing_selective_imports.
 pub fn name_shared_imports_in_full(mut a flat.FlatAst) {
 	file_ids := if a.file_node_ids.len > 0 && !a.file_index_incomplete {
 		a.file_node_ids.map(int(it))
@@ -16,9 +18,10 @@ pub fn name_shared_imports_in_full(mut a flat.FlatAst) {
 	mut modules := []string{}
 	mut meanings := map[string]string{}
 	mut declarations := [][]flat.NodeId{cap: file_ids.len}
+	mut selecting := []int{}
 	mut inactive := []bool{}
 	a.shared_import_names.clear()
-	for file_id in file_ids {
+	for file_index, file_id in file_ids {
 		ids := top_level_declarations(a, a.nodes[file_id], mut inactive)
 		declarations << ids
 		for id in ids {
@@ -31,9 +34,13 @@ pub fn name_shared_imports_in_full(mut a flat.FlatAst) {
 					a.shared_import_names[alias] = true
 				}
 				meanings[alias] = node.value
+				if node.children_count > 0 && (selecting.len == 0 || selecting.last() != file_index) {
+					selecting << file_index
+				}
 			}
 		}
 	}
+	qualify_shadowing_selective_imports(mut a, declarations, selecting)
 	// The files of a module can also use its last name without an import.
 	for module_name in modules {
 		alias := module_name.all_after_last('.')

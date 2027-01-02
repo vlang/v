@@ -3792,6 +3792,7 @@ fn shared_region_view_without_parents(a &flat.FlatAst, nstart int, nend int, cst
 		source_files:                  a.source_files
 		cached_header_sources:         a.cached_header_sources
 		shared_import_names:           a.shared_import_names
+		full_import_types:             a.full_import_types
 		template_call_sites:           a.template_call_sites
 		template_actions:              a.template_actions
 		source_buffers:                a.source_buffers

@@ -1174,6 +1174,9 @@ pub mut:
 	// shared_import_names holds the names that mean different modules in the files of the program
 	// (types.name_shared_imports_in_full). An array length only has one that is a full path.
 	shared_import_names map[string]bool
+	// full_import_types has `<file>\x00<module>` for each file where types of that module have its
+	// full name instead of the alias of the import (types.name_shared_imports_in_full).
+	full_import_types map[string]bool
 	// cached_header_sources maps each module cache header parsed in place of a
 	// module's sources to one of those sources, so diagnostics and ownership can
 	// judge a warm header by the code it stands for rather than by where the

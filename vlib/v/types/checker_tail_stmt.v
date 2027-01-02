@@ -3605,6 +3605,7 @@ fn (mut tc TypeChecker) check_is_expr(id flat.NodeId, node flat.Node) {
 		if flat.source_type_syntax(pattern_syntax.first_dot_prefix()).lowercase_value_ident()
 			&& module_alias != tc.cur_module
 			&& tc.current_file_import_path_for_alias(module_alias) == none
+			&& tc.current_file_import_path_for_alias(node.value_text().all_before_last('.')) == none
 			&& !tc.is_own_module_alias(module_alias) {
 			tc.record_error_at(.unknown_type, 'unknown module `${module_alias}`', id, tc.type_diagnostic_pos(id, module_alias))
 			return
@@ -19498,19 +19499,16 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 	if source_id == flat.source_type_unknown {
 		return unknown_type('unknown')
 	}
-	// A selective import of this file wins over a same-named type declared in
-	// another file of the current module, as the generic application path below
-	// already does.
+	if qtyp_id != source_id {
+		if scoped_type := tc.type_from_known_symbol(qtyp_id) {
+			return scoped_type
+		}
+	}
 	if !shape.has(.dotted) {
 		if resolved_id := tc.resolve_selective_import_type_symbol_id(source_id) {
 			if resolved_type := tc.type_from_known_symbol(resolved_id) {
 				return resolved_type
 			}
-		}
-	}
-	if qtyp_id != source_id {
-		if scoped_type := tc.type_from_known_symbol(qtyp_id) {
-			return scoped_type
 		}
 	}
 	if builtin_error_id := tc.resolve_unqualified_builtin_error_struct_name_id(source_id) {

@@ -5985,6 +5985,7 @@ fn (t &Transformer) ast_base_clone_with_storage(nodes []Node, children []NodeId)
 		source_files:                  t.a.source_files
 		cached_header_sources:         t.a.cached_header_sources
 		shared_import_names:           t.a.shared_import_names
+		full_import_types:             t.a.full_import_types
 		template_call_sites:           t.a.template_call_sites
 		template_actions:              t.a.template_actions
 		source_buffers:                t.a.source_buffers

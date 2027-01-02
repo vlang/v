@@ -3397,6 +3397,9 @@ fn (mut tc TypeChecker) index_file_declarations(a &flat.FlatAst, entries []i32) 
 			if node.typ != 0 {
 				tc.file_import_alias_paths['${file_name}\x00${node.typ_text()}'] = path
 			}
+			if a.full_import_types.len > 0 && a.full_import_types['${file_name}\x00${node.value}'] {
+				tc.file_import_alias_paths['${file_name}\x00${node.value}'] = path
+			}
 			if path.contains('.') {
 				suffix_key := '${file_name}\x00${path.all_after_last('.')}'
 				if suffix_key !in tc.file_import_suffix_paths {
@@ -8805,6 +8808,8 @@ fn (tc &TypeChecker) import_is_used(import_id flat.NodeId, import_node flat.Node
 	alias_id := import_node.typ
 	alias_text := import_node.typ_text()
 	module_c_prefix := '${module_path}.C.'
+	// A type that qualify_shadowing_selective_imports wrote in full has the resolved path.
+	resolved_path_id := flat.source_type_id(import_node.value)
 	mut selective_names := []string{cap: int(import_node.children_count)}
 	mut selective_name_ids := []u32{cap: int(import_node.children_count)}
 	for i in 0 .. import_node.children_count {
@@ -8893,6 +8898,9 @@ fn (tc &TypeChecker) import_is_used(import_id flat.NodeId, import_node flat.Node
 		if node.kind != .sql_expr && (type_id_contains_qualified_import(node.typ, alias_id)
 			|| (value_has_dot && type_text_contains_qualified_import(value_text, alias_text))
 			|| type_id_contains_qualified_import(node.typ, module_path_id)
+			|| (resolved_path_id != module_path_id
+				&& (type_id_contains_qualified_import(node.typ, resolved_path_id)
+					|| type_id_contains_qualified_import(node.source_value, resolved_path_id)))
 			|| (value_has_dot && type_text_contains_qualified_import(value_text, module_path))) {
 			return true
 		}
@@ -19035,13 +19043,6 @@ fn generic_placeholder_from_unknown(typ Unknown) ?string {
 }
 
 fn (tc &TypeChecker) resolve_known_field_type(type_name_id u32, fallback Type) Type {
-	if !flat.source_type_shape(type_name_id).has(.dotted) {
-		if resolved_id := tc.resolve_selective_import_type_symbol_id(type_name_id) {
-			if resolved_type := tc.type_from_known_symbol(resolved_id) {
-				return resolved_type
-			}
-		}
-	}
 	qname_id := tc.qualify_type_name(type_name_id)
 	allow_bare_symbol := qname_id == type_name_id
 	if qname_id in tc.structs {
