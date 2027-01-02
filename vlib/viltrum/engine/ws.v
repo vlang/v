@@ -32,16 +32,16 @@ fn (mut w Worker) ws_open(mut c Conn) {
 	}
 }
 
-// ws_process handles every whole frame buffered in c.rbuf and compacts what is left
+// ws_process handles every whole frame buffered in c.io.rbuf and compacts what is left
 // (the start of the next frame).
 pub fn (mut w Worker) ws_process(mut c Conn) {
 	mut off := 0
-	for !c.close_after && c.wbuf.len < w.opts.max_pending {
-		avail := c.rbuf.len - off
+	for !c.close_after && c.io.wbuf.len < w.opts.max_pending {
+		avail := c.io.rbuf.len - off
 		if avail < 2 {
 			break
 		}
-		p := unsafe { &u8(c.rbuf.data) + off }
+		p := unsafe { &u8(c.io.rbuf.data) + off }
 		b0 := unsafe { p[0] }
 		b1 := unsafe { p[1] }
 		op := b0 & 0x0f
@@ -91,7 +91,7 @@ pub fn (mut w Worker) ws_process(mut c Conn) {
 					break
 				}
 				if fin {
-					w.ws_deliver(mut c, op, http1.view(c.rbuf, off - int(n), int(n)))
+					w.ws_deliver(mut c, op, http1.view(c.io.rbuf, off - int(n), int(n)))
 				} else {
 					if w.ws_held + int(n) > ws_held_max {
 						w.ws_fail(mut c, 1013, 'try again later')
@@ -128,7 +128,7 @@ pub fn (mut w Worker) ws_process(mut c Conn) {
 			}
 			http1.ws_ping {
 				if !c.ws_closing {
-					http1.ws_frame(mut c.wbuf, http1.ws_pong, data, int(n))
+					http1.ws_frame(mut c.io.wbuf, http1.ws_pong, data, int(n))
 				}
 			}
 			http1.ws_close {
@@ -138,15 +138,15 @@ pub fn (mut w Worker) ws_process(mut c Conn) {
 		}
 	}
 	if c.close_after {
-		off = c.rbuf.len
+		off = c.io.rbuf.len
 	}
 	if off > 0 {
-		rest := c.rbuf.len - off
+		rest := c.io.rbuf.len - off
 		if rest > 0 {
-			unsafe { C.memmove(c.rbuf.data, &u8(c.rbuf.data) + off, rest) }
+			unsafe { C.memmove(c.io.rbuf.data, &u8(c.io.rbuf.data) + off, rest) }
 		}
 		unsafe {
-			c.rbuf.len = rest
+			c.io.rbuf.len = rest
 		}
 	}
 }
@@ -184,7 +184,7 @@ fn (mut w Worker) ws_peer_close(mut c Conn, data &u8, n int) {
 		return
 	}
 	if !c.ws_closing {
-		http1.ws_close_frame(mut c.wbuf, if n >= 2 { code } else { 0 }, '')
+		http1.ws_close_frame(mut c.io.wbuf, if n >= 2 { code } else { 0 }, '')
 		c.ws_closing = true
 	}
 	c.live.ws_code = code
@@ -194,7 +194,7 @@ fn (mut w Worker) ws_peer_close(mut c Conn, data &u8, n int) {
 // ws_fail sends a Close with code and closes the connection once it is out.
 fn (mut w Worker) ws_fail(mut c Conn, code int, reason string) {
 	if !c.ws_closing {
-		http1.ws_close_frame(mut c.wbuf, code, reason)
+		http1.ws_close_frame(mut c.io.wbuf, code, reason)
 		c.ws_closing = true
 	}
 	c.live.ws_code = code
@@ -225,7 +225,8 @@ pub fn (mut w Worker) ws_end(mut c Conn) {
 fn (mut w Worker) ws_lend(mut c Conn) &http1.Ws {
 	w.ctx.stat_turn++ // the callback may change a file
 	mut s := &w.ws
-	s.out = c.wbuf
+	w.hold(mut c) // the callback may write; one from a closing connection has no Io
+	s.out = c.io.wbuf
 	s.data = c.data
 	s.closing = c.ws_closing
 	s.h = c.ws
@@ -241,7 +242,7 @@ fn (mut w Worker) ws_lend(mut c Conn) &http1.Ws {
 // ws_take takes back what a callback changed. A close() in it waits for the
 // client's Close, under the read timeout.
 fn (mut w Worker) ws_take(mut c Conn) {
-	c.wbuf = w.ws.out
+	c.io.wbuf = w.ws.out
 	c.data = w.ws.data
 	if w.ws.closing && !c.ws_closing {
 		c.ws_closing = true
@@ -381,10 +382,10 @@ fn (mut w Worker) ws_push(mut c Conn, p &http1.WsPost, mut touched []&Conn) {
 		return
 	}
 	w.lend(mut c)
-	if c.wbuf.len - c.woff > 4 * w.opts.max_pending {
+	if c.io.wbuf.len - c.io.woff > 4 * w.opts.max_pending {
 		w.ws_fail(mut c, 1008, 'too slow')
 	} else {
-		http1.ws_frame(mut c.wbuf, p.op, p.data.data, p.data.len)
+		http1.ws_frame(mut c.io.wbuf, p.op, p.data.data, p.data.len)
 	}
 	if !c.touched {
 		c.touched = true

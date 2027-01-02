@@ -16,6 +16,8 @@ fn C.viltrum_hs13_app(master &u8, th &u8, c_ap &u8, s_ap &u8) int
 fn C.viltrum_hs13_flight_with(rnd &u8, ch &u8, ch_len u64, h &C.viltrum_hs13_hello, cert &u8, cert_len u64, key &C.viltrum_rsa, tx &C.viltrum_gcm, out &u8, cap u64, out_len &u64, keys &C.viltrum_hs13_keys) int
 fn C.viltrum_rsa_pss_sha256(key &C.viltrum_rsa, mhash &u8, salt &u8, sig &u8) int
 fn C.viltrum_test_pss_verify(pk &C.mbedtls_pk_context, hash &u8, sig &u8) int
+fn C.viltrum_test_mont(k int, n int) int
+fn C.viltrum_test_rsa_adx(on int) int
 fn C.viltrum_test_sha256(input &u8, n u64, out &u8) int
 
 const hs13_testdata = os.join_path(os.dir(@FILE), 'testdata', 'tls')
@@ -121,6 +123,28 @@ fn test_rsa_pss_signatures_verify() {
 		sig[10] ^= 1
 		assert C.viltrum_test_pss_verify(&p.key, hash.data, sig.data) != 0
 	}
+}
+
+// A CPU with ADX signs by rows (rsa.h), the others by columns: the results are the same.
+fn test_rsa_by_rows_and_by_columns_agree() {
+	if !hs13_supported {
+		return
+	}
+	for k in [16, 24, 32] {
+		assert C.viltrum_test_mont(k, 3000) == 0, 'limbs: ${k}'
+	}
+	mut p := load_test_pair('a')
+	hash := sha('01')
+	salt := sha('02')
+	mut rows := []u8{len: 256}
+	mut columns := []u8{len: 256}
+	assert C.viltrum_rsa_pss_sha256(&p.rsa, hash.data, salt.data, rows.data) == 0
+	adx := C.viltrum_test_rsa_adx(0)
+	defer {
+		C.viltrum_test_rsa_adx(adx)
+	}
+	assert C.viltrum_rsa_pss_sha256(&p.rsa, hash.data, salt.data, columns.data) == 0
+	assert rows == columns
 }
 
 // The handshake's pieces against RFC 8448's simple 1-RTT trace (section 3).

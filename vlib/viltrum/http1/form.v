@@ -107,7 +107,7 @@ pub fn (c &Context) form_parts() FormParts {
 	b := c.body_bytes
 	bnd := media_param(ct, 'boundary')
 	mut pos := -1
-	if bnd.len > 0 && bnd.len <= 70 {
+	if boundary_ok(bnd) {
 		if delim_at(b, 0, bnd) {
 			pos = 0 // no preamble: the first delimiter has no CRLF before it
 		} else {
@@ -126,8 +126,24 @@ pub fn (c &Context) form_parts() FormParts {
 	}
 }
 
+// boundary_ok reports whether bnd is a boundary by RFC 2046, section 5.1.1: 1 to 70 of
+// its characters, the last one not a space.
+@[direct_array_access]
+fn boundary_ok(bnd string) bool {
+	if bnd.len == 0 || bnd.len > 70 || bnd[bnd.len - 1] == ` ` {
+		return false
+	}
+	for c in bnd {
+		if !c.is_alnum() && c !in [` `, `'`, `(`, `)`, `+`, `_`, `,`, `-`, `.`, `/`, `:`, `=`,
+			`?`] {
+			return false
+		}
+	}
+	return true
+}
+
 // malformed reports whether the walk stopped at a body that does not follow RFC 2046
-// (no boundary, a part without a delimiter after it); the parts before it were
+// (no boundary or an invalid one, a part without a delimiter after it); the parts before it were
 // returned.
 pub fn (it &FormParts) malformed() bool {
 	return it.bad

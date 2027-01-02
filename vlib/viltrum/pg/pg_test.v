@@ -86,7 +86,7 @@ fn test_startup_message() {
 	if _ := new_postgres('mysql://a@b/c', Options{}) {
 		assert false
 	}
-	if _ := new_postgres('postgres://a@b/c?sslmode=require', Options{}) {
+	if _ := new_postgres('postgres://a@b/c?sslmode=on', Options{}) {
 		assert false
 	}
 	if _ := new_postgres('postgres://127.0.0.1/c', Options{}) {

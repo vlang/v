@@ -41,7 +41,8 @@ fn (mut w Worker) st_lend(mut c Conn) &http1.Stream {
 	w.ctx.stat_turn++ // the callback may change a file
 	mut s := &w.st
 	l := c.live
-	s.out = c.wbuf
+	w.hold(mut c) // the callback may write; one from a closing connection has no Io
+	s.out = c.io.wbuf
 	s.data = c.data
 	s.chunked = l.st_chunked
 	s.sse = l.st_sse
@@ -61,10 +62,10 @@ fn (mut w Worker) st_lend(mut c Conn) &http1.Stream {
 // times max_pending pile up unread is too slow to keep and is closed.
 fn (mut w Worker) st_take(mut c Conn) {
 	mut s := &w.st
-	if s.out.len != c.wbuf.len {
+	if s.out.len != c.io.wbuf.len {
 		c.live.st_last = time.ticks()
 	}
-	c.wbuf = s.out
+	c.io.wbuf = s.out
 	c.data = s.data
 	if s.subs.len > 0 || s.posts.len > 0 {
 		w.apply_topics(mut c, 0, mut c.live.subs, mut s.subs, mut s.posts, s.ended)
@@ -81,7 +82,7 @@ fn (mut w Worker) st_take(mut c Conn) {
 	if s.ended {
 		w.st_end(mut c)
 		c.close_after = c.live.st_close || !c.live.st_chunked
-	} else if c.wbuf.len - c.woff > 4 * w.opts.max_pending {
+	} else if c.io.wbuf.len - c.io.woff > 4 * w.opts.max_pending {
 		c.close_after = true
 	}
 }
@@ -130,11 +131,11 @@ fn (mut w Worker) st_drain(mut c Conn) bool {
 	if isnil(c.st) || isnil(c.st.on_drain) || c.close_after {
 		return false
 	}
-	before := c.wbuf.len
+	before := c.io.wbuf.len
 	mut s := w.st_lend(mut c)
 	c.st.on_drain(mut s)
 	w.st_take(mut c)
-	return c.wbuf.len > before
+	return c.io.wbuf.len > before
 }
 
 // st_push writes bytes sent or published to c's stream from elsewhere, as one chunk.
@@ -143,12 +144,12 @@ fn (mut w Worker) st_push(mut c Conn, p &http1.WsPost, mut touched []&Conn) {
 		return
 	}
 	w.lend(mut c)
-	if c.wbuf.len - c.woff > 4 * w.opts.max_pending {
+	if c.io.wbuf.len - c.io.woff > 4 * w.opts.max_pending {
 		c.close_after = true // too slow: see st_take
 	} else {
 		mut s := w.st_lend(mut c)
 		s.write(p.data)
-		c.wbuf = s.out
+		c.io.wbuf = s.out
 		c.live.st_last = time.ticks()
 	}
 	if !c.touched {
@@ -169,7 +170,7 @@ fn (mut w Worker) st_heartbeat(mut c Conn, now i64) bool {
 	}
 	mut s := w.st_lend(mut c)
 	s.comment('')
-	c.wbuf = s.out
+	c.io.wbuf = s.out
 	c.live.st_last = now
 	return true
 }

@@ -440,8 +440,7 @@ fn (mut d Deflater) block(src &u8, n int, ns int, last bool) {
 	stored := u64(3 + 7 + 32) + u64(n) * 8
 
 	bfinal := if last { u32(1) } else { u32(0) }
-	// Written through a local copy, which stays in registers. With a struct in scope
-	// every call is written `_ = f()`, which V 0.5.2 does not pin (see jsonenc).
+	// Written through a local copy, which stays in registers.
 	mut w := d.w
 	if stored <= dyn && stored <= fixed {
 		_ = w.put(bfinal, 3) // BTYPE 00

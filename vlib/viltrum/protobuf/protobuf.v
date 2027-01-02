@@ -6,9 +6,6 @@ import math
 // are numbered as V numbers enum values: the first is 1, each next one more, and
 // @[pb: N] sets a field's number (the ones after it go on from N). @[pb: '-'] keeps a
 // field off the wire. See docs/design/2.x-grpc.md for the type mapping.
-//
-// Calls made while a struct is in scope are written `_ = f()`: V 0.5.2 -prod with Boehm
-// pins by-value structs around call statements, not around assignments (see jsonenc).
 
 const wire_varint = 0
 const wire_fixed64 = 1
@@ -33,18 +30,9 @@ pub fn decode[T](b []u8, mut val T) bool {
 fn message[T](mut out []u8, val T) bool {
 	mut next := 1
 	$for field in T.fields {
-		// Why both: see jsondoc.Attrs. The attrs check is a constant in the generated C.
 		mut num := next
-		$if new_int ? {
-			$for x in field.attributes {
-				num = field_number(x.name, x.arg, num)
-			}
-		} $else {
-			if field.attrs.len > 0 {
-				for x in field.attrs {
-					num = field_number(x, '', num)
-				}
-			}
+		$for x in field.attributes {
+			num = field_number(x.name, x.arg, num)
 		}
 		if num > 0 {
 			next = num + 1
@@ -92,8 +80,7 @@ fn field_value[T](mut out []u8, num int, val T) bool {
 	} $else $if T.unaliased_typ is $struct {
 		_ = record(mut out, num, val)
 	} $else $if T.unaliased_typ is string {
-		s := string(val) // `string(val).len` compiles to invalid C on V 0.5.2
-		if s.len > 0 {
+		if string(val).len > 0 {
 			_ = record(mut out, num, val)
 		}
 	} $else $if T.unaliased_typ is bool {
@@ -256,16 +243,8 @@ fn decode_message[T](b []u8, start int, end int, mut val T) bool {
 		mut next := 1
 		$for field in T.fields {
 			mut fnum := next
-			$if new_int ? {
-				$for x in field.attributes {
-					fnum = field_number(x.name, x.arg, fnum)
-				}
-			} $else {
-				if field.attrs.len > 0 {
-					for x in field.attrs {
-						fnum = field_number(x, '', fnum)
-					}
-				}
+			$for x in field.attributes {
+				fnum = field_number(x.name, x.arg, fnum)
 			}
 			if fnum > 0 {
 				next = fnum + 1

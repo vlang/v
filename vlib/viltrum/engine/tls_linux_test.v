@@ -908,7 +908,10 @@ fn test_tls_file_is_streamed_in_order() {
 // has its records in the kernel: `ss` names the socket's upper-layer protocol.
 fn ktls_on(addr string) bool {
 	port := addr.all_after_last(':')
-	return sh('ss -tniHe state established "( sport = :${port} )"').output.contains('tcp-ulp-tls')
+	res := sh('ss -tniHe state established "( sport = :${port} )"')
+	// Without ss every answer would be no, and the tests that expect no would pass unmeasured.
+	assert res.exit_code == 0, 'needs ss (iproute2): ${res.output}'
+	return res.output.contains('tcp-ulp-tls')
 }
 
 // openssl_session pipes script into `openssl s_client` against addr and returns what

@@ -89,20 +89,13 @@ fn decode_value[T](v Value, mut out T, path string) ! {
 
 fn decode_fields[T](v Value, mut out T, path string) ! {
 	$for field in T.fields {
-		mut name := ''
-		mut required := false
-		$if new_int ? {
-			mut a := Attrs{
-				name: field.name
-			}
-			$for x in field.attributes {
-				a.read(x.name, x.has_arg, x.arg)
-			}
-			name = if a.skip { '' } else { a.name }
-			required = a.required
-		} $else {
-			name = json_name(field.name, field.attrs)
+		mut a := Attrs{
+			name: field.name
 		}
+		$for x in field.attributes {
+			a.read(x.name, x.has_arg, x.arg)
+		}
+		name := if a.skip { '' } else { a.name }
 		$if field.is_embed {
 			decode_value(v, mut out.$(field.name), path)!
 		} $else {
@@ -123,10 +116,7 @@ fn decode_fields[T](v Value, mut out T, path string) ! {
 						}
 					}
 				} else {
-					$if !new_int ? {
-						required = 'required' in field.attrs
-					}
-					if required {
+					if a.required {
 						return error(at(fpath, 'required')) // cold: an error
 					}
 				}
@@ -139,7 +129,6 @@ fn decode_array[E](v Value, mut out []E, path string) ! {
 	n := v.len()
 	mut items := []E{cap: n} // cold: decode builds what it returns
 	for i in 0 .. n {
-		// into a local, not mut items[i]: V 0.5.2 writes a sum type item to a copy
 		mut item := $zero(E)
 		decode_value(v.at(i), mut item, '${path}[${i}]')! // cold: decode is opt-in
 		items << item
@@ -188,19 +177,13 @@ fn decode_enum[T](v Value, mut out T, path string) ! {
 	if k == .string {
 		s := v.as_string()
 		$for member in T.values {
-			mut name := ''
-			$if new_int ? {
-				mut a := Attrs{
-					name: member.name
-				}
-				$for x in member.attributes {
-					a.read(x.name, x.has_arg, x.arg)
-				}
-				name = if a.skip { '' } else { a.name }
-			} $else {
-				name = json_name(member.name, member.attrs)
+			mut a := Attrs{
+				name: member.name
 			}
-			if name == s {
+			$for x in member.attributes {
+				a.read(x.name, x.has_arg, x.arg)
+			}
+			if !a.skip && a.name == s {
 				out = member.value
 				return
 			}
@@ -276,13 +259,8 @@ fn short_name(s string) string {
 }
 
 // Attrs is what the attributes of a struct field, or of an enum's value, say about its
-// JSON. jsonenc writes by it and decode reads by it, as x.json2 does.
-//
-// V has two ways to read them. V 0.5.2 only has .attrs, the attributes as text, which V
-// deprecates (vlang/v#31467); .attributes, from 0.5.3 on, allocates an array where it is
-// used as a value, but a $for over it is unrolled. `$if new_int ?` tells them apart: V sets
-// it from 0.5.3 on.
-// shortcut: not on 32-bit targets, which stay on .attrs; drop .attrs along with V 0.5.2.
+// JSON. jsonenc writes by it and decode reads by it, as x.json2 does. Read .attributes with
+// a $for, which V unrolls: used as a value it allocates an array.
 pub struct Attrs {
 pub mut:
 	name      string // the key
@@ -312,62 +290,6 @@ pub fn (mut a Attrs) read(name string, has_arg bool, arg string) {
 	} else if name.starts_with('json:') { // @['json: x'] is all name
 		a.read('json', true, attr_value(name))
 	}
-}
-
-// text_attrs and json_name read .attrs, for V 0.5.2 alone: its -prod walks every struct
-// whose address is taken, so they build theirs once, at the end.
-pub fn text_attrs(name string, attrs []string) Attrs {
-	mut key_name := name
-	mut omitempty := false
-	mut keep_null := false
-	mut raw := false
-	for a in attrs {
-		if a == 'raw' {
-			raw = true
-		} else if a == 'skip' {
-			return Attrs{
-				name: name
-				skip: true
-			}
-		} else if a == 'omitempty' {
-			omitempty = true
-		} else if a == 'required' || a == 'json_null' {
-			keep_null = true
-		} else if a.starts_with('json:') {
-			key_name = attr_value(a)
-			if key_name == '-' {
-				return Attrs{
-					name: name
-					skip: true
-				}
-			}
-		}
-	}
-	return Attrs{
-		name:      key_name
-		omitempty: omitempty
-		keep_null: keep_null
-		raw:       raw
-	}
-}
-
-fn json_name(name string, attrs []string) string {
-	mut key := name
-	for a in attrs {
-		if a == 'skip' {
-			return ''
-		}
-		if a.starts_with('json:') {
-			key = a[5..].trim(' ') // cold: attributes, not request data
-			if key.len > 1 && (key[0] == `'` || key[0] == `"`) && key[key.len - 1] == key[0] {
-				key = key[1..key.len - 1] // cold: attributes, not request data
-			}
-			if key == '-' {
-				return ''
-			}
-		}
-	}
-	return key
 }
 
 // attr_value is the text after `json:`, unquoted, as a view into a.

@@ -5,6 +5,7 @@ import net.mbedtls
 import rand
 
 #include <mbedtls/gcm.h>
+#include <sys/mman.h>
 
 @[typedef]
 struct C.mbedtls_gcm_context {}
@@ -89,7 +90,7 @@ fn test_gcm_matches_mbedtls() {
 		for n in lens {
 			key := rand.bytes(key_len)!
 			iv := rand.bytes(12)!
-			aad := rand.bytes(n % 23)!
+			aad := rand.bytes(if n % 5 == 0 { n % 300 } else { n % 23 })!
 			pt := rand.bytes(n)!
 			g := new_gcm(key)
 			ct, tag := seal(g, iv, aad, pt)
@@ -113,12 +114,13 @@ fn test_gcm_matches_mbedtls() {
 				u64(n), tag.data) == 0
 			assert buf == pt
 			// a record: content and type sealed together, the content read in place
+			typ := u8(21 + n % 3)
 			mut rec_pt := pt.clone()
-			rec_pt << u8(23)
+			rec_pt << typ
 			rct2, rtag2 := seal(g, iv, aad, rec_pt)
 			mut rec := []u8{len: n + 1}
 			mut rec_tag := []u8{len: 16}
-			C.viltrum_gcm_seal_record(g, iv.data, aad.data, u64(aad.len), pt.data, u64(n), 23,
+			C.viltrum_gcm_seal_record(g, iv.data, aad.data, u64(aad.len), pt.data, u64(n), typ,
 				rec.data, rec_tag.data)
 			assert rec == rct2 && rec_tag == rtag2, 'record length ${n}'
 			// tampering
@@ -141,4 +143,72 @@ fn test_gcm_matches_mbedtls() {
 			release_gcm(g)
 		}
 	}
+}
+
+// Each bit of the tag counts, and a refused open writes nothing.
+fn test_gcm_every_tag_bit() {
+	if !aesgcm_supported {
+		return
+	}
+	g := new_gcm(rand.bytes(16)!)
+	iv := rand.bytes(12)!
+	for n in [0, 20, 200] {
+		ct, tag := seal(g, iv, []u8{}, rand.bytes(n)!)
+		for bit in 0 .. 128 {
+			mut bad := tag.clone()
+			bad[bit / 8] ^= u8(1) << (bit % 8)
+			mut out := []u8{len: n, init: 0xee}
+			assert C.viltrum_gcm_open(g, iv.data, iv.data, 0, ct.data, out.data, u64(n), bad.data) == -1, 'length ${n} bit ${bit}'
+			assert out.all(it == 0xee)
+		}
+	}
+	release_gcm(g)
+}
+
+// guarded is n bytes that end where an unreadable page starts.
+fn guarded(n int) &u8 {
+	unsafe {
+		p := &u8(C.mmap(nil, 8192, C.PROT_READ | C.PROT_WRITE, C.MAP_PRIVATE | C.MAP_ANONYMOUS, -1,
+			0))
+		assert p != &u8(voidptr(-1)) // MAP_FAILED
+		assert C.mprotect(p + 4096, 4096, C.PROT_NONE) == 0
+		return p + 4096 - n
+	}
+}
+
+// Text, associated data and output that end at an unreadable page: a read or write past
+// an end faults. The lengths also put the buffers at every alignment.
+fn test_gcm_stays_inside_its_buffers() {
+	if !aesgcm_supported {
+		return
+	}
+	g := new_gcm(rand.bytes(16)!)
+	iv := rand.bytes(12)!
+	max := 420
+	for n in 0 .. max {
+		aad := rand.bytes(n % 37)!
+		mut pt := rand.bytes(n)!
+		p_in, p_out, p_aad := guarded(n), guarded(n + 1), guarded(aad.len)
+		mut tag := []u8{len: 16}
+		unsafe {
+			C.memcpy(p_in, pt.data, n)
+			C.memcpy(p_aad, aad.data, aad.len)
+			ct, want := seal(g, iv, aad, pt)
+			C.viltrum_gcm_seal(g, iv.data, p_aad, u64(aad.len), p_in, p_out + 1, u64(n), tag.data)
+			assert tag == want && (p_out + 1).vbytes(n) == ct, 'seal ${n}'
+			C.memset(p_in, 0, n)
+			assert C.viltrum_gcm_open(g, iv.data, p_aad, u64(aad.len), p_out + 1, p_in, u64(n),
+				tag.data) == 0
+			assert p_in.vbytes(n) == pt, 'open ${n}'
+			pt << u8(22)
+			rct, rwant := seal(g, iv, aad, pt)
+			C.viltrum_gcm_seal_record(g, iv.data, p_aad, u64(aad.len), p_in, u64(n), 22, p_out,
+				tag.data)
+			assert tag == rwant && p_out.vbytes(n + 1) == rct, 'record ${n}'
+			C.munmap(p_in + n - 4096, 8192)
+			C.munmap(p_out + n + 1 - 4096, 8192)
+			C.munmap(p_aad + aad.len - 4096, 8192)
+		}
+	}
+	release_gcm(g)
 }

@@ -69,7 +69,7 @@ pub fn new_upstream(url string, opts UpstreamOptions) !UpstreamSpec {
 		} else {
 			host.all_before(':')
 		}
-		tls = new_client_tls(bare, opts.ca_file)!
+		tls = new_client_tls(bare, opts.ca_file, true)!
 	}
 	return UpstreamSpec{
 		host: host

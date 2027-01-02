@@ -2,7 +2,9 @@ module pg
 
 import crypto.md5
 import net
+import net.mbedtls
 import os
+import sync.stdatomic
 import time
 import viltrum.engine
 import viltrum.http1
@@ -17,6 +19,7 @@ import viltrum.router
 struct FakePg {
 mut:
 	fd    int
+	ssl   &mbedtls.SSLConn = unsafe { nil } // set: the connection is TLS (fake_tls)
 	rbuf  []u8
 	wbuf  []u8
 	pbuf  []u8 // the last Bind's parameters, back to back
@@ -46,6 +49,15 @@ fn be32_at(b []u8, at int) int {
 // recv and send block, so a signal can interrupt them: the GC's stop-the-world signal
 // does on V master (#178). EINTR is not the connection closing; try again.
 fn (mut f FakePg) recv_more() bool {
+	if !isnil(f.ssl) {
+		k := f.ssl.socket_read_into_ptr(unsafe { &u8(f.rbuf.data) + f.rbuf.len }, f.rbuf.cap - f.rbuf.len) or {
+			return false
+		}
+		unsafe {
+			f.rbuf.len += k
+		}
+		return k > 0
+	}
 	mut n := 0
 	for {
 		n = int(C.recv(f.fd, unsafe { &u8(f.rbuf.data) + f.rbuf.len }, f.rbuf.cap - f.rbuf.len, 0))
@@ -63,6 +75,13 @@ fn (mut f FakePg) recv_more() bool {
 }
 
 fn (mut f FakePg) flush() {
+	if !isnil(f.ssl) {
+		f.ssl.write_ptr(f.wbuf.data, f.wbuf.len) or {}
+		unsafe {
+			f.wbuf.len = 0
+		}
+		return
+	}
 	mut off := 0
 	for off < f.wbuf.len {
 		n := int(C.send(f.fd, unsafe { &u8(f.wbuf.data) + off }, f.wbuf.len - off, C.MSG_NOSIGNAL))
@@ -109,15 +128,23 @@ fn (mut f FakePg) complete(n int) {
 
 fn fake_pg_conn(conn &net.TcpConn, password string) {
 	mut c := unsafe { conn }
-	mut f := FakePg{
-		fd:   c.sock.handle
+	mut f := new_fake(c.sock.handle)
+	defer {
+		c.close() or {}
+	}
+	f.serve_pg(password)
+}
+
+fn new_fake(fd int) FakePg {
+	return FakePg{
+		fd:   fd
 		rbuf: []u8{cap: 1 << 20}
 		wbuf: []u8{cap: 1 << 20}
 		pbuf: []u8{cap: 4096}
 	}
-	defer {
-		c.close() or {}
-	}
+}
+
+fn (mut f FakePg) serve_pg(password string) {
 	// StartupMessage: length, protocol, then name/value pairs
 	for f.rbuf.len < 4 || f.rbuf.len < be32_at(f.rbuf, 0) {
 		if !f.recv_more() {
@@ -534,11 +561,23 @@ fn roundtrip(fd int, req string, mut buf []u8, want int) {
 // in this process too, allocates nothing per query either). First in the file, so no
 // earlier test's server is still shutting down.
 fn test_query_allocates_nothing() {
-	fake := fake_pg('')
-	front, mut stop := start_q(fake, '', Options{}, false)
+	front, mut stop := start_q(fake_pg(''), '', Options{}, false)
 	defer {
 		stop.request()
 	}
+	// the same over TLS: mbedtls keeps its records outside the GC heap
+	tls_front, mut tls_stop := start_q_tls(fake_pg_tls('up', '', unsafe { nil }), '', Options{
+		ca_file: tls_ca
+	})
+	defer {
+		tls_stop.request()
+	}
+	fast_allocates_nothing(front)
+	fast_allocates_nothing(tls_front)
+}
+
+// fast_allocates_nothing asks front for /fast/7 thousands of times.
+fn fast_allocates_nothing(front string) {
 	mut c := dial(front)
 	mut r := Reader{}
 	st, body := get(mut c, mut r, '/fast/7')
@@ -703,14 +742,14 @@ fn fake_redis(password string) string {
 // key and a number), BIG n (a string of n bytes), ERR, and HANG (never answers).
 fn fake_redis_conn(conn &net.TcpConn, password string) {
 	mut c := unsafe { conn }
-	mut f := FakePg{
-		fd:   c.sock.handle
-		rbuf: []u8{cap: 1 << 20}
-		wbuf: []u8{cap: 1 << 20}
-	}
+	mut f := new_fake(c.sock.handle)
 	defer {
 		c.close() or {}
 	}
+	f.serve_redis(password)
+}
+
+fn (mut f FakePg) serve_redis(password string) {
 	mut authed := password == ''
 	mut db := 0
 	mut counter := 0
@@ -908,27 +947,21 @@ fn test_redis_allocates_nothing() {
 	defer {
 		stop.request()
 	}
-	mut c := dial(front)
-	mut r := Reader{}
-	st, body := get(mut c, mut r, '/fast/7')
-	assert st == 200 && body == '7'
-	want := 'HTTP/1.1 200 OK\r\nContent-Type: ${http1.ct_text}\r\nContent-Length: 1\r\n\r\n7'.len
-	req := 'GET /fast/7 HTTP/1.1\r\nHost: x\r\n\r\n'
-	mut buf := []u8{len: 4096}
-	fd := c.sock.handle
-	for _ in 0 .. 500 {
-		roundtrip(fd, req, mut buf, want)
-	}
-	before := http1.allocated_bytes()
-	for _ in 0 .. 3000 {
-		roundtrip(fd, req, mut buf, want)
-	}
-	assert http1.allocated_bytes() - before == 0
-	c.close() or {}
+	fast_allocates_nothing(front)
 }
 
 fn test_redis_commands() {
-	front, mut stop := start_r('redis://:pw@${fake_redis('pw')}/3', Options{}, false)
+	redis_commands('redis://:pw@${fake_redis('pw')}/3', Options{})
+}
+
+fn test_redis_commands_over_tls() {
+	redis_commands('rediss://:pw@${fake_tls('up', 'pw', serve_redis_fn)}/3', Options{
+		ca_file: tls_ca
+	})
+}
+
+fn redis_commands(url string, po Options) {
+	front, mut stop := start_r(url, po, false)
 	defer {
 		stop.request()
 	}
@@ -1035,7 +1068,16 @@ fn test_redis_url() {
 	assert s.redis && s.user == 'u' && s.password == 'p' && s.database == '2'
 	s2 := new_redis('redis://127.0.0.1', Options{}) or { panic(err) }
 	assert s2.password == '' && s2.database == ''
-	if _ := new_redis('rediss://127.0.0.1', Options{}) {
+	assert isnil(s2.tls)
+	s3 := new_redis('rediss://127.0.0.1:7000', Options{ ca_file: tls_ca }) or { panic(err) }
+	assert !isnil(s3.tls)
+	for bad in ['/nowhere.pem', tls_key] {
+		if _ := new_redis('rediss://127.0.0.1', Options{ ca_file: bad }) {
+			assert false, bad
+		}
+	}
+	// CA certificates for a connection that would go out in the clear
+	if _ := new_redis('redis://127.0.0.1', Options{ ca_file: tls_ca }) {
 		assert false
 	}
 	if _ := new_redis('redis://127.0.0.1/x', Options{}) {
@@ -1075,4 +1117,241 @@ fn test_redis_resolves_its_host_again_after_a_lost_connection() {
 		}
 	}
 	assert last == '200 b', last
+}
+
+// --- TLS to the database: certificates from engine/testdata/tls (gen.sh says what each is) ---
+
+const tls_testdata = os.join_path(os.dir(os.dir(@FILE)), 'engine', 'testdata', 'tls')
+const tls_ca = os.join_path(tls_testdata, 'ca.crt')
+const tls_key = os.join_path(tls_testdata, 'up.key')
+
+type ServeFn = fn (mut f FakePg, password string)
+
+fn serve_pg_fn(mut f FakePg, password string) {
+	f.serve_pg(password)
+}
+
+fn serve_redis_fn(mut f FakePg, password string) {
+	f.serve_redis(password)
+}
+
+// fake_tls serves a fake database over TLS with testdata's certificate name.
+fn fake_tls(name string, password string, serve ServeFn) string {
+	addr := free_addr()
+	mut l := mbedtls.new_ssl_listener(addr, mbedtls.SSLConnectConfig{
+		cert:     os.join_path(tls_testdata, '${name}.crt')
+		cert_key: tls_key
+		validate: false
+	}) or { panic(err) }
+	spawn fn [password, serve] (mut l mbedtls.SSLListener) {
+		for {
+			mut conn := l.accept() or { continue }
+			spawn fn [password, serve] (mut c mbedtls.SSLConn) {
+				mut f := new_fake(-1)
+				f.ssl = c
+				serve(mut f, password)
+				c.shutdown() or {}
+			}(mut conn)
+		}
+	}(mut l)
+	return addr
+}
+
+@[heap]
+struct Count {
+mut:
+	n u64
+}
+
+// fake_pg_tls is a Postgres with TLS on: it answers the SSLRequest in the clear with S, and
+// the connection goes on as TLS. conns, unless nil, counts the connections.
+fn fake_pg_tls(name string, password string, conns &Count) string {
+	return ssl_request_front('S'.bytes(), fake_tls(name, password, serve_pg_fn), conns)
+}
+
+// ssl_request_front reads each connection's SSLRequest, answers it, and passes what follows
+// to the server at inner, both ways.
+fn ssl_request_front(answer []u8, inner string, conns &Count) string {
+	mut l := net.listen_tcp(.ip, '127.0.0.1:0') or { panic(err) }
+	addr := (l.addr() or { panic(err) }).str()
+	spawn fn [l, answer, inner, conns] () {
+		mut ln := l
+		for {
+			mut a := ln.accept() or { return }
+			if !isnil(conns) {
+				stdatomic.add_u64(&conns.n, 1)
+			}
+			mut head := []u8{cap: 8}
+			for head.len < 8 {
+				mut b := []u8{len: 8 - head.len}
+				k := a.read(mut b) or { break }
+				head << b[..k]
+			}
+			assert head == [u8(0), 0, 0, 8, 4, 210, 22, 47]
+			a.write(answer) or {}
+			mut b := net.dial_tcp(inner) or { panic(err) }
+			spawn pump(a, b)
+			spawn pump(b, a)
+		}
+	}()
+	return addr
+}
+
+// pump copies what from sends to to, until it ends. Allocates nothing once it runs.
+fn pump(from &net.TcpConn, to &net.TcpConn) {
+	mut buf := []u8{len: 256 * 1024}
+	for {
+		n := int(C.recv(from.sock.handle, buf.data, buf.len, 0))
+		if n < 0 && C.errno == C.EINTR {
+			continue
+		}
+		if n <= 0 {
+			break
+		}
+		mut off := 0
+		for off < n {
+			k := int(C.send(to.sock.handle, unsafe { &u8(buf.data) + off }, n - off, C.MSG_NOSIGNAL))
+			if k < 0 && C.errno == C.EINTR {
+				continue
+			}
+			if k <= 0 {
+				break
+			}
+			off += k
+		}
+	}
+	C.shutdown(to.sock.handle, C.SHUT_WR)
+}
+
+fn start_q_tls(pg_addr string, password string, po Options) (string, &engine.Stop) {
+	mut spec := new_postgres('postgres://bench:${password}@${pg_addr}/bench?sslmode=require',
+		po) or { panic(err) }
+	spec.stmts << ['SELECT $1, $2, $3', 'FAIL', 'ROWS', 'HANG']
+	return start_db(spec, q_router(), false)
+}
+
+// get_once is the answer front gives to one GET, on a connection of its own.
+fn get_once(front string, path string) string {
+	mut c := dial(front)
+	mut r := Reader{}
+	st, body := get(mut c, mut r, path)
+	c.close() or {}
+	return '${st} ${body}'
+}
+
+fn test_postgres_over_tls() {
+	front, mut stop := start_q_tls(fake_pg_tls('up', 'pw', unsafe { nil }), 'pw', Options{
+		ca_file: tls_ca
+	})
+	defer {
+		stop.request()
+	}
+	assert get_once(front, '/q/5/ok') == '200 5|ok|~'
+	assert get_once(front, '/fail') == '599 query:boom'
+	assert get_once(front, '/chain') == '200 2'
+	// a result of many records, larger than the read buffer
+	assert get_once(front, '/rows/20000') == '200 20000 199990000 20000'
+}
+
+// No query, and no password, reaches a database whose certificate does not check out.
+fn test_postgres_refuses_an_untrusted_server() {
+	other_ca := os.join_path(tls_testdata, 'a.crt') // a CA that did not sign it
+	for name, ca in {
+		'expired': tls_ca
+		'other':   tls_ca // another host's
+		'up':      other_ca
+	} {
+		front, mut stop := start_q_tls(fake_pg_tls(name, '', unsafe { nil }), '', Options{
+			ca_file: ca
+		})
+		assert get_once(front, '/q/1/x') == '599 connect:', name
+		stop.request()
+		front2, mut stop2 := start_r('rediss://${fake_tls(name, '', serve_redis_fn)}', Options{
+			ca_file: ca
+		}, false)
+		assert get_once(front2, '/r/ECHO/x') == '599 connect:', name
+		stop2.request()
+	}
+}
+
+// A server with TLS off is refused, not talked to in the clear; so is one whose answer
+// comes with bytes behind it, put there in the clear by someone on the way (CVE-2021-23222).
+fn test_postgres_never_falls_back_to_cleartext() {
+	mut clear := 'S'.bytes()
+	clear << [u8(`R`), 0, 0, 0, 8, 0, 0, 0, 0, `Z`, 0, 0, 0, 5, `I`]
+	for answer in ['N'.bytes(), 'E'.bytes(), clear] {
+		// behind the front a Postgres that would take anyone
+		inner := if answer.len == 1 { fake_pg('') } else { fake_tls('up', '', serve_pg_fn) }
+		front, mut stop := start_q_tls(ssl_request_front(answer, inner, unsafe { nil }), '',
+			Options{
+				ca_file: tls_ca
+			})
+		assert get_once(front, '/q/1/x') == '599 connect:', answer.str()
+		stop.request()
+	}
+}
+
+// Results that together pass what one read takes: epoll does not see what TLS has read
+// ahead, so the client must not leave any of it there.
+fn test_many_large_results_over_tls() {
+	front, mut stop := start_q_tls(fake_pg_tls('up', '', unsafe { nil }), '', Options{
+		ca_file:    tls_ca
+		max_conns:  1
+		max_result: 32 * 1024
+	})
+	defer {
+		stop.request()
+	}
+	for _ in 0 .. 3 {
+		mut threads := []thread string{}
+		for _ in 0 .. 48 {
+			threads << spawn get_once(front, '/rows/1200') // about 28 KB
+		}
+		for got in threads.wait() {
+			assert got == '200 1200 719400 1200'
+		}
+	}
+}
+
+// A session that sealed as many records as one key should takes no more queries: the ones
+// it has are answered, and a new connection takes the rest.
+fn test_tls_connection_wears_out() {
+	os.setenv('VILTRUM_TEST_REKEY_AT', '12', true)
+	mut conns := &Count{}
+	front, mut stop := start_q_tls(fake_pg_tls('up', '', conns), '', Options{
+		ca_file:   tls_ca
+		max_conns: 1
+	})
+	os.unsetenv('VILTRUM_TEST_REKEY_AT')
+	defer {
+		stop.request()
+	}
+	mut c := dial(front)
+	mut r := Reader{}
+	for i in 0 .. 60 {
+		st, body := get(mut c, mut r, '/q/${i}/x')
+		assert st == 200 && body == '${i}|x|~', body
+	}
+	c.close() or {}
+	n := stdatomic.load_u64(&conns.n)
+	assert n >= 5 && n <= 10, n.str()
+}
+
+fn test_postgres_sslmode() {
+	base := 'postgres://a@127.0.0.1/c'
+	for q in ['', '?sslmode=disable', '?sslmode=prefer'] {
+		s := new_postgres(base + q, Options{}) or { panic(err) }
+		assert isnil(s.tls), q
+		// CA certificates for a connection that would go out in the clear
+		if _ := new_postgres(base + q, Options{ ca_file: tls_ca }) {
+			assert false, q
+		}
+	}
+	for mode in ['require', 'verify-ca', 'verify-full'] {
+		s := new_postgres('${base}?sslmode=${mode}', Options{ ca_file: tls_ca }) or { panic(err) }
+		assert !isnil(s.tls), mode
+	}
+	if _ := new_postgres('${base}?sslmode=require', Options{ ca_file: '/nowhere.pem' }) {
+		assert false
+	}
 }

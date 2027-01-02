@@ -150,18 +150,19 @@ fn count_digits32(n u32) int {
 }
 
 // write_grisu writes f (finite, not 0) as JSON through write_digits.
-fn write_grisu(mut out []u8, f f64) bool {
+fn write_grisu(mut out []u8, at &u8, f f64) &u8 {
 	mut dig := [20]u8{}
 	n, k := grisu2(math.abs(f), &dig[0])
-	return write_digits(mut out, &dig[0], n, k, f < 0)
+	p := room(mut out, at, digits_max)
+	return unsafe { p + write_digits(p, &dig[0], n, k, f < 0) }
 }
 
 // write_decimal writes m * 10^e (m below 10^19), negative when neg, as JSON through
 // write_digits: the digits a parsed float was read with.
 @[direct_array_access]
-fn write_decimal(mut out []u8, m u64, e int, neg bool) bool {
+fn write_decimal(mut out []u8, at &u8, m u64, e int, neg bool) &u8 {
 	if m == 0 {
-		return push(mut out, if neg { '-0.0' } else { '0.0' })
+		return push(mut out, at, if neg { '-0.0' } else { '0.0' })
 	}
 	mut dig := [20]u8{}
 	n := C.viltrum_digits64(m)
@@ -181,82 +182,86 @@ fn write_decimal(mut out []u8, m u64, e int, neg bool) bool {
 	} else {
 		dig[0] = u8(`0` + v)
 	}
-	return write_digits(mut out, &dig[0], n, e, neg)
+	p := room(mut out, at, digits_max)
+	return unsafe { p + write_digits(p, &dig[0], n, e, neg) }
 }
 
-// write_digits writes the n digits at dig times 10^k, negative when neg (n + k within
-// -340 .. 330): plain decimals while the point falls within 21 digits of them, else
-// d.ddde±x; always with a fraction or an exponent. The scratch array is only ever
-// addressed in call arguments: a pointer kept in a local makes V move it to the heap,
-// an allocation per float.
+// digits_max is the most write_digits writes: a sign, 21 digits and zeros, ".0".
+const digits_max = 32
+
+// write_digits writes at to the n digits at dig times 10^k, negative when neg (n + k
+// within -340 .. 330), and returns the length: plain decimals while the point falls within
+// 21 digits of them, else d.ddde±x; always with a fraction or an exponent.
 @[direct_array_access]
-fn write_digits(mut out []u8, dig &u8, n int, k int, neg bool) bool {
-	mut t := [32]u8{}
-	mut i := 0
-	if neg {
-		t[0] = `-`
-		i = 1
+fn write_digits(to0 &u8, dig &u8, n int, k int, neg bool) int {
+	mut to := unsafe { to0 }
+	unsafe {
+		mut i := 0
+		if neg {
+			to[0] = `-`
+			i = 1
+		}
+		kk := n + k // where the point goes, counted from the first digit
+		if k >= 0 && kk <= 21 {
+			// a whole number: digits, zeros, .0
+			vmemcpy(to + i, dig, n)
+			i += n
+			for _ in n .. kk {
+				to[i] = `0`
+				i++
+			}
+			to[i] = `.`
+			to[i + 1] = `0`
+			i += 2
+		} else if kk > 0 && kk <= 21 {
+			vmemcpy(to + i, dig, kk)
+			i += kk
+			to[i] = `.`
+			i++
+			vmemcpy(to + i, dig + kk, n - kk)
+			i += n - kk
+		} else if kk > -6 && kk <= 0 {
+			to[i] = `0`
+			to[i + 1] = `.`
+			i += 2
+			for _ in kk .. 0 {
+				to[i] = `0`
+				i++
+			}
+			vmemcpy(to + i, dig, n)
+			i += n
+		} else {
+			to[i] = dig[0]
+			i++
+			if n > 1 {
+				to[i] = `.`
+				i++
+				vmemcpy(to + i, dig + 1, n - 1)
+				i += n - 1
+			}
+			to[i] = `e`
+			i++
+			mut x := kk - 1
+			if x < 0 {
+				to[i] = `-`
+				i++
+				x = -x
+			}
+			if x >= 100 {
+				to[i] = u8(`0` + x / 100)
+				i++
+				x %= 100
+				to[i] = u8(`0` + x / 10)
+				i++
+			} else if x >= 10 {
+				to[i] = u8(`0` + x / 10)
+				i++
+			}
+			to[i] = u8(`0` + x % 10)
+			i++
+		}
+		return i
 	}
-	kk := n + k // where the point goes, counted from the first digit
-	if k >= 0 && kk <= 21 {
-		// a whole number: digits, zeros, .0
-		unsafe { vmemcpy(&t[i], dig, n) }
-		i += n
-		for _ in n .. kk {
-			t[i] = `0`
-			i++
-		}
-		t[i] = `.`
-		t[i + 1] = `0`
-		i += 2
-	} else if kk > 0 && kk <= 21 {
-		unsafe { vmemcpy(&t[i], dig, kk) }
-		i += kk
-		t[i] = `.`
-		i++
-		unsafe { vmemcpy(&t[i], dig + kk, n - kk) }
-		i += n - kk
-	} else if kk > -6 && kk <= 0 {
-		t[i] = `0`
-		t[i + 1] = `.`
-		i += 2
-		for _ in kk .. 0 {
-			t[i] = `0`
-			i++
-		}
-		unsafe { vmemcpy(&t[i], dig, n) }
-		i += n
-	} else {
-		t[i] = unsafe { dig[0] }
-		i++
-		if n > 1 {
-			t[i] = `.`
-			i++
-			unsafe { vmemcpy(&t[i], dig + 1, n - 1) }
-			i += n - 1
-		}
-		t[i] = `e`
-		i++
-		mut x := kk - 1
-		if x < 0 {
-			t[i] = `-`
-			i++
-			x = -x
-		}
-		if x >= 100 {
-			t[i] = u8(`0` + x / 100)
-			i++
-			x %= 100
-			t[i] = u8(`0` + x / 10)
-			i++
-		} else if x >= 10 {
-			t[i] = u8(`0` + x / 10)
-			i++
-		}
-		t[i] = u8(`0` + x % 10)
-		i++
-	}
-	return put_many(mut out, &t[0], i)
 }
 
 // cached_f/e[i]: 10^(-348 + 8i) as a 64-bit significand, rounded, and its power of two

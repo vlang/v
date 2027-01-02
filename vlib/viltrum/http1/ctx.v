@@ -31,35 +31,24 @@ pub type Ctx = Context
 
 pub struct Context {
 pub mut:
-	// request
-	buf         []u8 // the whole message
-	head        Head
-	body_bytes  []u8
-	param_names []string
-	params      [8]Span // absolute offsets into buf
-	nparams     int
-	// response
-	status      int // 0 until a response is written
-	close_after bool
-	responded   bool
-	capture     bool // gzip and other body-rewriting middleware set this around next()
-	cap_type    string
-	wrote       bool // the response went straight to out, past capture (file answers)
-	// a file answer's body, streamed by the engine after the head: fd, offset, bytes
-	file_fd   int = -1
+	// Fields only some requests touch come first, and what every request reads or resets
+	// after them, together, up to jbuf. At a low rate a worker wakes with its caches
+	// empty and waits for every cache line it touches.
+	params   [8]Span // absolute offsets into buf
+	cap_type string
+	allow    u16 // methods with a route for this path, one bit per Method; the engine sets it only
+	// before a 405 chain runs (see set_allow)
+	worker   int // per worker, as deflater and drivers
+	deflater &Deflater = unsafe { nil } // set by the worker; gzip passes through while nil
+	// a file answer's body, streamed by the engine after the head: fd (file_fd, below),
+	// offset, bytes
 	file_off  i64
 	file_left i64
-	// or, over HTTP/2 and HTTP/3 (proto 2, 3), its file_left bytes in the file cache,
-	// which their engines frame from there: one copy less than through out
-	file_mem &u8 = unsafe { nil }
 	// deferred response (after): the engine reads these once the chain returns
-	deferred    bool
-	defer_ms    int
-	defer_cb    Resume = nil
-	defer_arg   u64
-	defer_token u64 // App.wake resumes this request; 0 is after() with only its timer
+	defer_ms  int
+	defer_cb  Resume = nil
+	defer_arg u64
 	// fetch: a deferred response that the upstream's reply ends, not a timer
-	fetching     bool
 	fetch_up     int
 	fetch_method Method
 	fetch_target string
@@ -71,63 +60,77 @@ pub mut:
 	reply_head []u8
 	// query (pg.v): the parameters bound for the next db_query or redis, back to back
 	// in qparams, their lengths in qlens (-1 is NULL); qres is what set_queried left
-	qparams []u8
-	qlens   [16]int // pg_max_params
-	nq      int     // past pg_max_params when too many were bound
-	qres    Queried
-	// WebSocket upgrade (ws_upgrade): the engine takes the connection over after a 101
-	ws       &WsHandler = unsafe { nil }
+	qlens [16]int // pg_max_params
+	qres  Queried
+	// WebSocket upgrade (ws_upgrade) and streaming (stream, sse): see ws and st
 	ws_proto int
-	// streaming response (stream, sse): the engine runs the handler once the head is out
-	st     &StreamHandler = unsafe { nil }
-	st_sse bool
-	// methods with a route for this path, one bit per Method; the engine sets it only
-	// before a 405 chain runs (see set_allow)
-	allow u16
+	st_sse   bool
+	// App.driver: this worker's drivers
+	drivers      []driver.Driver
+	park_resumed driver.Resumed
+	// request
+	head        Head
+	buf         []u8 // the whole message
+	body_bytes  []u8
+	param_names []string
+	nparams     int
+	// response
+	status      int // 0 until a response is written
+	close_after bool
+	responded   bool
+	capture     bool // gzip and other body-rewriting middleware set this around next()
+	wrote       bool // the response went straight to out, past capture (file answers)
+	deferred    bool
+	fetching    bool
+	parking     bool
+	stat_share  bool // the request being served may use, and leave, a stat of this turn
+	send_date   bool = true
+	proto       u8 // 0 HTTP/1.x, 2 HTTP/2, 3 HTTP/3: what protocol() reports
+	file_fd     int = -1
+	defer_token u64 // App.wake resumes this request; 0 is after() with only its timer
+	// or, over HTTP/2 and HTTP/3 (proto 2, 3), its file_left bytes in the file cache,
+	// which their engines frame from there: one copy less than through out
+	file_mem &u8            = unsafe { nil }
+	ws       &WsHandler     = unsafe { nil } // the engine takes the connection over after a 101
+	st       &StreamHandler = unsafe { nil } // the engine runs the handler once the head is out
 	// chain
 	chain []Handler
 	idx   int
-	// per worker
-	worker    int
-	out       []u8 // the connection's write buffer, lent for one batch
-	send_date bool = true
-	server    string
-	date      DateCache
-	deflater  &Deflater = unsafe { nil } // set by the worker; gzip passes through while nil
-	// App.driver: this worker's drivers, and what park needs to name the request; the
-	// worker sets fd, gen, stream_id and park_serial before each handler or callback
-	drivers      []driver.Driver
-	parking      bool
-	park_resumed driver.Resumed
-	fd           int
-	gen          u32
-	stream_id    u32 // 0 for HTTP/1.1, else the HTTP/2 stream
-	proto        u8  // 0 HTTP/1.x, 2 HTTP/2, 3 HTTP/3: what protocol() reports
-	park_serial  u32 // the serial this request's wait gets if it parks
+	nq    int // past pg_max_params when too many were bound
+	// what park needs to name the request; the worker sets them before each handler or
+	// callback
+	fd          int
+	gen         u32
+	stream_id   u32 // 0 for HTTP/1.1, else the HTTP/2 stream
+	park_serial u32 // the serial this request's wait gets if it parks
 	// one turn is a run of requests that had all been read before its first stat; the
 	// engine starts the next one, and clears stat_share after each request
-	stat_turn  u64
-	stat_share bool // the request being served may use, and leave, a stat of this turn
+	stat_turn u64
+	out       []u8 // the connection's write buffer, lent for one batch
+	server    string
+	date      DateCache
+	qparams   []u8
 mut:
-	extra  [16]HeaderPair
 	nextra int
 	// right after nextra: begin zeroes both in one store, so a request pays nothing
 	// for locals it does not use (the #123 gate counts instructions)
-	nlocals int
+	nlocals   int
+	ntrailers int
+	nhval     int
+	hval_full bool
+	qbuf      []u8 // percent-decoded query values
+	jbuf      []u8 // JSON bodies and captured bodies
+	// the rest only some requests touch
+	extra [16]HeaderPair
 	// values middleware leaves for the handlers after it (set_local, locals.v)
 	locals [8]HeaderPair
-	qbuf   []u8        // percent-decoded query values
 	cbuf   []u8        // decoded chunked bodies
-	jbuf   []u8        // JSON bodies and captured bodies
 	jdoc   jsondoc.Doc // the body body_json parsed
 	ws_acc [28]u8      // Sec-WebSocket-Accept until the 101 is written
 	// trailer fields (set_trailer), sent after the body on HTTP/2
-	trailers  [4]HeaderPair
-	ntrailers int
+	trailers [4]HeaderPair
 	// header values composed in place (Set-Cookie, Allow); see dx.v
-	hval      [512]u8
-	nhval     int
-	hval_full bool
+	hval [512]u8
 	// file answers: the path being opened, and header values until they are written
 	pbuf    []u8
 	etag    [56]u8
@@ -760,7 +763,6 @@ pub fn (mut c Context) text_int(status int, n i64) {
 pub fn (mut c Context) json[T](status int, val T) {
 	c.jbuf.len = 0
 
-	// `_ =` keeps V from pinning val around these calls (see jsonenc.encode_into)
 	_ = jsonenc.encode_into(mut c.jbuf, val)
 	_ = c.respond(status, ct_json, c.jbuf.data, c.jbuf.len)
 }

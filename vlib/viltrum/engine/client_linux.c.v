@@ -107,10 +107,13 @@ fn (mut l Loop) on_peer(mut peer Peer, ev u32) {
 		if isnil(ct) {
 			peer.connecting = false
 			l.peer_send(mut peer)
-		} else if ct.start(mut peer, ct) {
-			l.peer_queue_handshake(mut peer)
-		} else {
+			return
+		}
+		peer.tls = ct.session(&peer.fd)
+		if isnil(peer.tls) {
 			l.peer_fail(mut peer, .tls)
+		} else {
+			l.peer_queue_handshake(mut peer)
 		}
 		return
 	}
@@ -143,7 +146,7 @@ fn (mut l Loop) peer_queue_handshake(mut peer Peer) {
 // peer_handshake runs that step. The request goes out once the session is up.
 fn (mut l Loop) peer_handshake(mut peer Peer) {
 	peer.hs_queued = false
-	r := l.w.pools[peer.pool].spec.tls.handshake(mut peer)
+	r := peer.tls.handshake()
 	if r == hs_done {
 		peer.connecting = false
 		l.peer_send(mut peer)
@@ -160,7 +163,7 @@ fn (mut l Loop) peer_handshake(mut peer Peer) {
 // -2 on error.
 fn (mut l Loop) peer_write(mut peer Peer, buf &u8, n int) int {
 	if !isnil(peer.tls) {
-		return l.w.pools[peer.pool].spec.tls.write(mut peer, buf, n)
+		return peer.tls.write(buf, n)
 	}
 	for {
 		r := int(C.send(peer.fd, buf, n, C.MSG_NOSIGNAL))
@@ -179,7 +182,7 @@ fn (mut l Loop) peer_write(mut peer Peer, buf &u8, n int) int {
 // close_notify: what came may be cut short, by anyone on the way.
 fn (mut l Loop) peer_recv(mut peer Peer, buf &u8, n int) int {
 	if !isnil(peer.tls) {
-		return l.w.pools[peer.pool].spec.tls.read(mut peer, buf, n)
+		return peer.tls.read(buf, n)
 	}
 	for {
 		r := int(C.recv(peer.fd, buf, n, 0))
@@ -370,7 +373,7 @@ fn (mut peer Peer) reset_bufs() {
 fn (mut l Loop) peer_drop_fd(mut peer Peer) {
 	if peer.fd >= 0 {
 		if !isnil(peer.tls) {
-			l.w.pools[peer.pool].spec.tls.close(mut peer)
+			peer.tls.close()
 			peer.tls = unsafe { nil }
 		}
 		l.ctl(C.EPOLL_CTL_DEL, peer.fd, 0)

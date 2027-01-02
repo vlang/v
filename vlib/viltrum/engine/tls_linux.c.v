@@ -75,10 +75,10 @@ const tls13_updates_max = 1024
 const tls_read_ahead = 16 * 1024
 
 // handshake results
-const hs_done = 1
-const hs_want_read = 0
-const hs_want_write = 2
-const hs_failed = -1
+pub const hs_done = 1
+pub const hs_want_read = 0
+pub const hs_want_write = 2
+pub const hs_failed = -1
 
 // tls_init runs psa_crypto_init, which mbedtls 3.6 needs before a TLS 1.3 handshake;
 // it is idempotent. Naming a net.mbedtls type keeps that module (its objects and its

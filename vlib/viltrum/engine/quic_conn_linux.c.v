@@ -1208,7 +1208,7 @@ fn reasm(mut buf []u8, at u64, mut ooo []QPiece, off u64, p &u8, n int) u64 {
 	next = end
 	mut k := 0
 	for k < ooo.len && ooo[k].off <= next {
-		pc := unsafe { &ooo[k] } // a pointer: a QPiece copy in scope would pin every call (gcpin_check)
+		pc := unsafe { &ooo[k] }
 		if pc.end() > next {
 			d := int(next - pc.off)
 			unsafe { buf.push_many(&u8(pc.data.data) + d, pc.data.len - d) }
