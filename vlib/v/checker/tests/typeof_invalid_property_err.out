@@ -1,0 +1,132 @@
+vlib/v/checker/tests/typeof_invalid_property_err.vv:12:20: error: `string` has no property `key_type`
+   10 | fn main() {
+   11 |     m := ?map[string]int(none)
+   12 |     println(typeof(m).key_type)
+      |                       ~~~~~~~~
+   13 |     println(typeof(m).value_type)
+   14 |     println(typeof(m).element_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:13:20: error: `string` has no property `value_type`
+   11 |     m := ?map[string]int(none)
+   12 |     println(typeof(m).key_type)
+   13 |     println(typeof(m).value_type)
+      |                       ~~~~~~~~~~
+   14 |     println(typeof(m).element_type)
+   15 |     println(typeof(m).pointee_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:14:20: error: `string` has no property `element_type`
+   12 |     println(typeof(m).key_type)
+   13 |     println(typeof(m).value_type)
+   14 |     println(typeof(m).element_type)
+      |                       ~~~~~~~~~~~~
+   15 |     println(typeof(m).pointee_type)
+   16 |     println(typeof(m).bogus)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:15:20: error: `string` has no property `pointee_type`
+   13 |     println(typeof(m).value_type)
+   14 |     println(typeof(m).element_type)
+   15 |     println(typeof(m).pointee_type)
+      |                       ~~~~~~~~~~~~
+   16 |     println(typeof(m).bogus)
+   17 |     println(typeof(m).payload_type.element_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:16:20: error: `string` has no property `bogus`
+   14 |     println(typeof(m).element_type)
+   15 |     println(typeof(m).pointee_type)
+   16 |     println(typeof(m).bogus)
+      |                       ~~~~~
+   17 |     println(typeof(m).payload_type.element_type)
+   18 |     println(typeof(m).payload_type.name)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:17:33: error: `int` has no property `element_type`
+   15 |     println(typeof(m).pointee_type)
+   16 |     println(typeof(m).bogus)
+   17 |     println(typeof(m).payload_type.element_type)
+      |                                    ~~~~~~~~~~~~
+   18 |     println(typeof(m).payload_type.name)
+   19 |     println(typeof[?map[string]int]().key_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:18:33: error: `int` has no property `name`
+   16 |     println(typeof(m).bogus)
+   17 |     println(typeof(m).payload_type.element_type)
+   18 |     println(typeof(m).payload_type.name)
+      |                                    ~~~~
+   19 |     println(typeof[?map[string]int]().key_type)
+   20 |     println(typeof(make_res_map()).value_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:19:36: error: `string` has no property `key_type`
+   17 |     println(typeof(m).payload_type.element_type)
+   18 |     println(typeof(m).payload_type.name)
+   19 |     println(typeof[?map[string]int]().key_type)
+      |                                       ~~~~~~~~
+   20 |     println(typeof(make_res_map()).value_type)
+   21 |     println(typeof[!map[string]int]().key_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:20:33: error: `string` has no property `value_type`
+   18 |     println(typeof(m).payload_type.name)
+   19 |     println(typeof[?map[string]int]().key_type)
+   20 |     println(typeof(make_res_map()).value_type)
+      |                                    ~~~~~~~~~~
+   21 |     println(typeof[!map[string]int]().key_type)
+   22 |     println(typeof[OptMap]().value_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:21:36: error: `string` has no property `key_type`
+   19 |     println(typeof[?map[string]int]().key_type)
+   20 |     println(typeof(make_res_map()).value_type)
+   21 |     println(typeof[!map[string]int]().key_type)
+      |                                       ~~~~~~~~
+   22 |     println(typeof[OptMap]().value_type)
+   23 |     println(typeof[?[]int]().element_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:22:27: error: `string` has no property `value_type`
+   20 |     println(typeof(make_res_map()).value_type)
+   21 |     println(typeof[!map[string]int]().key_type)
+   22 |     println(typeof[OptMap]().value_type)
+      |                              ~~~~~~~~~~
+   23 |     println(typeof[?[]int]().element_type)
+   24 |     println(typeof[[]int]().pointee_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:23:27: error: `string` has no property `element_type`
+   21 |     println(typeof[!map[string]int]().key_type)
+   22 |     println(typeof[OptMap]().value_type)
+   23 |     println(typeof[?[]int]().element_type)
+      |                              ~~~~~~~~~~~~
+   24 |     println(typeof[[]int]().pointee_type)
+   25 |     println(typeof[![]int]().element_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:24:26: error: `string` has no property `pointee_type`
+   22 |     println(typeof[OptMap]().value_type)
+   23 |     println(typeof[?[]int]().element_type)
+   24 |     println(typeof[[]int]().pointee_type)
+      |                             ~~~~~~~~~~~~
+   25 |     println(typeof[![]int]().element_type)
+   26 |     println(typeof[?int]().pointee_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:25:27: error: `string` has no property `element_type`
+   23 |     println(typeof[?[]int]().element_type)
+   24 |     println(typeof[[]int]().pointee_type)
+   25 |     println(typeof[![]int]().element_type)
+      |                              ~~~~~~~~~~~~
+   26 |     println(typeof[?int]().pointee_type)
+   27 |     println(typeof[OptArr]().element_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:26:25: error: `string` has no property `pointee_type`
+   24 |     println(typeof[[]int]().pointee_type)
+   25 |     println(typeof[![]int]().element_type)
+   26 |     println(typeof[?int]().pointee_type)
+      |                            ~~~~~~~~~~~~
+   27 |     println(typeof[OptArr]().element_type)
+   28 |     println(typeof[OptInt]().pointee_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:27:27: error: `string` has no property `element_type`
+   25 |     println(typeof[![]int]().element_type)
+   26 |     println(typeof[?int]().pointee_type)
+   27 |     println(typeof[OptArr]().element_type)
+      |                              ~~~~~~~~~~~~
+   28 |     println(typeof[OptInt]().pointee_type)
+   29 |     println(typeof[int]().payload_type)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:28:27: error: `string` has no property `pointee_type`
+   26 |     println(typeof[?int]().pointee_type)
+   27 |     println(typeof[OptArr]().element_type)
+   28 |     println(typeof[OptInt]().pointee_type)
+      |                              ~~~~~~~~~~~~
+   29 |     println(typeof[int]().payload_type)
+   30 |     println(typeof[?MySum]().variant_types)
+vlib/v/checker/tests/typeof_invalid_property_err.vv:29:24: error: `string` has no property `payload_type`
+   27 |     println(typeof[OptArr]().element_type)
+   28 |     println(typeof[OptInt]().pointee_type)
+   29 |     println(typeof[int]().payload_type)
+      |                           ~~~~~~~~~~~~
+   30 |     println(typeof[?MySum]().variant_types)
+   31 | }
+vlib/v/checker/tests/typeof_invalid_property_err.vv:30:27: error: `string` has no property `variant_types`
+   28 |     println(typeof[OptInt]().pointee_type)
+   29 |     println(typeof[int]().payload_type)
+   30 |     println(typeof[?MySum]().variant_types)
+      |                              ~~~~~~~~~~~~~
+   31 | }

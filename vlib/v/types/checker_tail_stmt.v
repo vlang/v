@@ -7846,12 +7846,18 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 			return
 		}
 		if !is_fn_value && base.value != 'C' && !tc.has_active_import(base.value)
-			&& node.value !in flat.type_metadata_members
+			&& !tc.active_generic_param(base.value)
 			&& !tc.ident_is_call_callee_or_generic_base(id)
 			&& tc.type_name_known(tc.qualify_type_name(base.source_value_id()))
 			&& tc.resolve_enum_name(base.source_value_id()) == none {
-			tc.record_value_error(.unknown_ident, 'unknown constant or static method `${base.value}.${node.value}`', id)
-			tc.register_synth_type(id, builtin_void_type)
+			if node.value !in flat.type_metadata_members {
+				tc.record_value_error(.unknown_ident, 'unknown constant or static method `${base.value}.${node.value}`', id)
+				tc.register_synth_type(id, builtin_void_type)
+			} else if node.value != 'variant_types'
+				|| unalias_type(tc.parse_type(tc.qualify_type_name(base.source_value_id()))) !is SumType {
+				tc.record_value_error(.unknown_field, '`${base.value}` has no property `${node.value}`', id)
+				tc.register_synth_type(id, builtin_void_type)
+			}
 		}
 		return
 	}
@@ -8652,10 +8658,8 @@ fn (tc &TypeChecker) selector_type(_id flat.NodeId, node flat.Node) ?Type {
 			return typ
 		}
 	}
-	if base_node.kind == .typeof_expr {
-		if typ := typeof_selector_type(node.value) {
-			return typ
-		}
+	if typ := tc.typeof_selector_type(base_id, node.value) {
+		return typ
 	}
 	mut has_smartcast := false
 	mut base_type := tc.resolve_type(base_id)
@@ -8911,14 +8915,145 @@ fn (tc &TypeChecker) sum_variant_diagnostic_name(name string) string {
 	return '${module_name.all_after_last('.')}.${short}'
 }
 
-// typeof_selector_type resolves the metadata fields of a typeof expression.
-fn typeof_selector_type(field string) ?Type {
-	return match field {
-		'name' { builtin_string_type }
-		'idx' { builtin_int_type }
-		'indirections' { builtin_u8_type }
-		else { none }
+fn (tc &TypeChecker) typeof_expr_target_type(node flat.Node) ?Type {
+	if node.kind != .typeof_expr {
+		return none
 	}
+	if node.source_value_id() != 0 {
+		return *tc.parse_type(node.source_value_id())
+	}
+	if node.children_count == 1 {
+		inner_id := tc.a.child(&node, 0)
+		inner := tc.a.nodes[int(inner_id)]
+		mut typ := tc.smartcast_type(inner_id) or {
+			tc.lexical_match_smartcast_type(inner_id) or { tc.resolve_type(inner_id) }
+		}
+		if inner.kind == .ident {
+			if mut_base := tc.mut_param_base_for_current_ident(inner.value, typ) {
+				typ = mut_base
+			}
+		}
+		return typ
+	}
+	return none
+}
+
+fn (tc &TypeChecker) typeof_member_target_type(base_type Type, field string) ?Type {
+	if field == 'typ' {
+		return base_type
+	}
+	clean := *unalias_type(base_type)
+	if field == 'unaliased_typ' {
+		return clean
+	}
+	if clean is Unknown {
+		return clean
+	}
+	match field {
+		'payload_type' {
+			if clean is OptionType {
+				return *clean.base_type
+			}
+			if clean is ResultType {
+				return *clean.base_type
+			}
+			return none
+		}
+		'pointee_type' {
+			mut inner := clean
+			if inner is OptionType {
+				inner = *unalias_type(inner.base_type)
+			} else if inner is ResultType {
+				inner = *unalias_type(inner.base_type)
+			}
+			if inner is Unknown {
+				return inner
+			}
+			if inner is Pointer {
+				return *inner.base_type
+			}
+			return none
+		}
+		'key_type' {
+			if clean is Map {
+				return *clean.key_type
+			}
+			return none
+		}
+		'value_type' {
+			if clean is Map {
+				return *clean.value_type
+			}
+			return none
+		}
+		'element_type' {
+			if clean is Array {
+				return *clean.elem_type
+			}
+			if clean is ArrayFixed {
+				return *clean.elem_type
+			}
+			return none
+		}
+		else {
+			return none
+		}
+	}
+}
+
+fn (tc &TypeChecker) comptime_type_value_target_type(id flat.NodeId) ?Type {
+	if !tc.valid_node_id(id) {
+		return none
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind == .typeof_expr {
+		return tc.typeof_expr_target_type(node)
+	}
+	if node.kind == .selector && node.children_count == 1
+		&& node.value in ['typ', 'unaliased_typ', 'payload_type', 'pointee_type', 'element_type',
+			'key_type', 'value_type'] {
+		base_type := tc.comptime_type_value_target_type(tc.a.child(&node, 0))?
+		return tc.typeof_member_target_type(base_type, node.value)
+	}
+	return none
+}
+
+// typeof_selector_type resolves the metadata fields of a typeof expression or
+// a chain of comptime type accessors rooted at one.
+fn (tc &TypeChecker) typeof_selector_type(base_id flat.NodeId, field string) ?Type {
+	if !tc.valid_node_id(base_id) {
+		return none
+	}
+	base_node := tc.a.nodes[int(base_id)]
+	if base_node.kind == .typeof_expr {
+		match field {
+			'name' { return builtin_string_type }
+			'idx', 'typ', 'unaliased_typ' { return builtin_int_type }
+			'indirections' { return builtin_u8_type }
+			else {}
+		}
+	} else if base_node.kind != .selector {
+		return none
+	}
+	if field !in ['typ', 'payload_type', 'pointee_type', 'key_type', 'value_type', 'element_type',
+		'variant_types'] {
+		return none
+	}
+	target_type := tc.comptime_type_value_target_type(base_id)?
+	if field == 'typ' {
+		return builtin_int_type
+	}
+	if field == 'variant_types' {
+		clean := *unalias_type(target_type)
+		if clean is SumType || clean is Unknown {
+			return tc.array_of(builtin_int_type)
+		}
+		return none
+	}
+	if _ := tc.typeof_member_target_type(target_type, field) {
+		return builtin_int_type
+	}
+	return none
 }
 
 fn (tc &TypeChecker) builtin_selector_field_type(typ &Type, field string) ?Type {
@@ -20745,15 +20880,22 @@ fn (tc &TypeChecker) comptime_static_type_expr_name(id flat.NodeId) ?u32 {
 		if node.value == 'unaliased_typ' {
 			return unalias_type(base_type).source_type_id()
 		}
-		if node.value in ['payload_type', 'pointee_type'] {
+		if node.value == 'payload_type' {
+			base_type = unalias_type(base_type)
+			if base_type is OptionType {
+				return base_type.base_type.source_type_id()
+			}
+			if base_type is ResultType {
+				return base_type.base_type.source_type_id()
+			}
+			return none
+		}
+		if node.value == 'pointee_type' {
 			base_type = unalias_type(base_type)
 			if base_type is OptionType {
 				base_type = unalias_type(base_type.base_type)
 			} else if base_type is ResultType {
 				base_type = unalias_type(base_type.base_type)
-			}
-			if node.value == 'payload_type' {
-				return base_type.source_type_id()
 			}
 			if base_type is Pointer {
 				return base_type.base_type.source_type_id()
@@ -22047,6 +22189,12 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 		.sizeof_expr, .offsetof_expr {
 			return builtin_u32_type
 		}
+		.typeof_expr {
+			if tc.fn_context.return_type.is_meta_type() {
+				return tc.fn_context.return_type
+			}
+			return builtin_string_type
+		}
 		.cast_expr {
 			return *tc.parse_type(node.source_value_id())
 		}
@@ -22063,11 +22211,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			if tc.unknown_import_selector(*node) {
 				return builtin_void_type
 			}
-			base_node := tc.a.child_node(node, 0)
-			if base_node.kind == .typeof_expr {
-				if typ := typeof_selector_type(node.value) {
-					return typ
-				}
+			base_id := tc.a.child(node, 0)
+			base_node := tc.a.nodes[int(base_id)]
+			if typ := tc.typeof_selector_type(base_id, node.value) {
+				return typ
 			}
 			if base_node.kind == .ident {
 				if base_node.value == 'os' && node.value == 'args' {

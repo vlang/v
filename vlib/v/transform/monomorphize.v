@@ -12260,17 +12260,31 @@ fn (mut t Transformer) clone_generic_node_from(source_id NodeId, node Node, args
 					t.generic_comptime_type_member(concrete_id, node.value_text()) or { u32(0) }
 				}
 				if target != 0 { return t.make_int_literal(t.type_index(target, t.cur_module)) }
+				if t.node_value(base_id).kind != .typeof_expr
+					&& !t.generic_arg_is_unresolved(concrete_id)
+					&& t.cloning_comptime_for_depth == 0 && !isnil(t.tc)
+					&& source_id != t.cloned_callee
+					&& !t.type_has_fn_value(concrete_id, node.value_text()) {
+					t.tc.record_transform_error(source_id, node.pos, '`${generic_type_name_display(source_type_name(concrete_id))}` has no property `${node.value_text()}`')
+				}
 			}
 		}
 		if node.value_text() == 'variant_types' && t.selector_base_is_comptime_type_value(base_id) {
 			if concrete_id := t.generic_comptime_type_expr(base_id, args_ids) {
-				resolved := t.resolve_sum_name(concrete_id)
+				resolved := t.resolve_sum_name(t.comptime_normalize_type_alias_chain(concrete_id))
 				if variants_source_ids := t.sum_types.type_ids(resolved) {
 					mut ids := []NodeId{cap: variants_source_ids.len}
 					for variant_source_id in variants_source_ids {
 						ids << t.make_int_literal(t.type_index(variant_source_id, t.cur_module))
 					}
 					return t.make_array_literal_typed(ids, source_type_id('[]int'))
+				}
+				if t.node_value(base_id).kind != .typeof_expr
+					&& !t.generic_arg_is_unresolved(concrete_id)
+					&& t.cloning_comptime_for_depth == 0 && !isnil(t.tc)
+					&& source_id != t.cloned_callee
+					&& !t.type_has_fn_value(concrete_id, 'variant_types') {
+					t.tc.record_transform_error(source_id, node.pos, '`${generic_type_name_display(source_type_name(concrete_id))}` has no property `variant_types`')
 				}
 			}
 		}

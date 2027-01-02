@@ -1,0 +1,47 @@
+type OptMap = ?map[string]int
+type OptArr = ?[]int
+type OptInt = ?int
+
+struct OptMapHolder {
+	m ?map[string]int
+}
+
+fn inspect_fields[T](x T) {
+	$for f in T.fields {
+		println(typeof(x.$(f.name)).value_type)
+	}
+}
+
+fn t_key[T]() {
+	println(T.key_type)
+}
+
+fn t_payload[T]() {
+	println(T.payload_type)
+}
+
+fn t_elem[T]() {
+	println(T.element_type)
+}
+
+fn t_pointee[T]() {
+	println(T.pointee_type)
+}
+
+fn t_variants[T]() {
+	println(T.variant_types)
+}
+
+fn t_zero_key[T]() {
+	println($zero(T.key_type))
+}
+
+fn main() {
+	inspect_fields(OptMapHolder{})
+	t_key[OptMap]()
+	t_payload[int]()
+	t_elem[OptArr]()
+	t_pointee[OptInt]()
+	t_variants[int]()
+	t_zero_key[OptMap]()
+}

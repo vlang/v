@@ -1,0 +1,49 @@
+vlib/v/checker/tests/typeof_generic_invalid_property_err.vv:11:31: error: `string` has no property `value_type`
+    9 | fn inspect_fields[T](x T) {
+   10 |     $for f in T.fields {
+   11 |         println(typeof(x.$(f.name)).value_type)
+      |                                     ~~~~~~~~~~
+   12 |     }
+   13 | }
+vlib/v/checker/tests/typeof_generic_invalid_property_err.vv:16:10: error: `OptMap` has no property `key_type`
+   14 | 
+   15 | fn t_key[T]() {
+   16 |     println(T.key_type)
+      |             ~~~~~~~~~~
+   17 | }
+   18 |
+vlib/v/checker/tests/typeof_generic_invalid_property_err.vv:20:10: error: `int` has no property `payload_type`
+   18 | 
+   19 | fn t_payload[T]() {
+   20 |     println(T.payload_type)
+      |             ~~~~~~~~~~~~~~
+   21 | }
+   22 |
+vlib/v/checker/tests/typeof_generic_invalid_property_err.vv:24:10: error: `OptArr` has no property `element_type`
+   22 | 
+   23 | fn t_elem[T]() {
+   24 |     println(T.element_type)
+      |             ~~~~~~~~~~~~~~
+   25 | }
+   26 |
+vlib/v/checker/tests/typeof_generic_invalid_property_err.vv:28:10: error: `OptInt` has no property `pointee_type`
+   26 | 
+   27 | fn t_pointee[T]() {
+   28 |     println(T.pointee_type)
+      |             ~~~~~~~~~~~~~~
+   29 | }
+   30 |
+vlib/v/checker/tests/typeof_generic_invalid_property_err.vv:32:10: error: `int` has no property `variant_types`
+   30 | 
+   31 | fn t_variants[T]() {
+   32 |     println(T.variant_types)
+      |             ~~~~~~~~~~~~~~~
+   33 | }
+   34 |
+vlib/v/checker/tests/typeof_generic_invalid_property_err.vv:36:16: error: `OptMap` has no property `key_type`
+   34 | 
+   35 | fn t_zero_key[T]() {
+   36 |     println($zero(T.key_type))
+      |                   ~~~~~~~~~~
+   37 | }
+   38 |
