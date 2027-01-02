@@ -46,6 +46,7 @@ mut:
 	sees_types    bool
 	is_manualfree bool
 	closures      int
+	fresh_errors  map[int]bool // the memo of ownership_error_value_is_fresh
 }
 
 // field_drop_type returns the type that the checker recorded for the expression `id`. It is
@@ -1162,7 +1163,9 @@ fn (mut tc TypeChecker) field_drop_store(mut scan FieldDropScan, id flat.NodeId,
 	if owner != 0 && node.kind !in [.string_literal, .none_expr]
 		&& (node.kind != .call || tc.field_drop_held(mut scan, typ) == 0)
 		&& !tc.field_drop_is_plain(typ, 0) && unalias_type(typ) !is Pointer
-		&& !tc.ownership_value_has_independent_storage(source, typ.source_type_id(), []flat.NodeId{}, 0) {
+		&& !tc.ownership_value_has_independent_storage(source, typ.source_type_id(), []flat.NodeId{}, 0)
+		&& !(is_ierror_type(unalias_type(typ))
+			&& tc.ownership_error_value_is_fresh(source, []int{}, mut scan.fresh_errors)) {
 		scan.blocked |= owner
 	}
 	tc.field_drop_walk(mut scan, source, .keep)
