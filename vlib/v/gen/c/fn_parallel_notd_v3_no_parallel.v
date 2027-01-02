@@ -1265,6 +1265,20 @@ mut:
 	param_types_by_short map[string][]types.Type
 }
 
+// parent_index_thread completes the tree's parent index (flat.FlatAst.parent)
+// before the body workers start. The first type query about the module name of
+// a `mod.name` selector needs it; left to that query, one body worker indexes
+// the whole tree under the tree's spin lock while every other worker that makes
+// such a query burns instructions waiting for it. Cgen appends no nodes, so the
+// index stays complete for the rest of the stage. It lives in storage of its
+// own (flat.parent_storage), not in this thread's arena, and only this thread
+// and later lookups, which take the same lock, write it.
+fn parent_index_thread(arg voidptr) voidptr {
+	a := unsafe { &flat.FlatAst(arg) }
+	_ = a.parent(flat.NodeId(0))
+	return unsafe { nil }
+}
+
 fn param_type_index_thread(arg voidptr) voidptr {
 	mut a := unsafe { &ParamTypeIndexArgs(arg) }
 	a.scope = cgen_worker_scope_begin(true)
@@ -4882,6 +4896,7 @@ fn (mut g FlatGen) run_pre_dispatch_parallel(no_parallel bool) bool {
 			tc: g.tc
 		}
 		field_index_thread := spawn param_type_index_thread(voidptr(field_index_args))
+		parent_index := spawn parent_index_thread(voidptr(g.a))
 		// The fixed-array return wrapper scans only read the collected declaration
 		// tables; run them beside the other lanes from the start.
 		overlap_wrappers := os.getenv('V3_NO_PAR_FIXED_RET') == ''
@@ -4922,6 +4937,7 @@ fn (mut g FlatGen) run_pre_dispatch_parallel(no_parallel bool) bool {
 		_ = optional_thread.wait()
 		_ = call_optional_thread.wait()
 		_ = field_index_thread.wait()
+		_ = parent_index.wait()
 		g.param_types_by_short = field_index_args.param_types_by_short.move()
 		if field_index_args.scope != unsafe { nil } {
 			g.parallel_worker_scopes << field_index_args.scope
