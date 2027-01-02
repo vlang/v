@@ -703,6 +703,14 @@ fn built_pattern_is_covered_by_named_functions(text string, libraries []V3Librar
 	return matched
 }
 
+fn test_the_length_of_a_literal_does_not_build_a_name() {
+	mut patterns := map[string]bool{}
+	collect_stage_built_name_patterns("end := start + 'import'.len", mut patterns)
+	assert patterns.len == 0
+	collect_stage_built_name_patterns("name := prefix + 'import'", mut patterns)
+	assert patterns.keys() == ['*import']
+}
+
 fn test_built_patterns_still_require_every_matching_function_to_be_kept() {
 	hooks := [V3LibraryFunctions{
 		module_name: 'v.debug'
