@@ -1,0 +1,60 @@
+struct S_ { x int }
+fn C.isatty(p &int) i32
+fn C.rmdir(p &u8) i32
+fn C.unlink(p &char) i32
+fn C.ctermid(p &i32) i32
+fn C.setlogin(p &u32) i32
+fn C.fclose(p &C.FILE) i32
+fn C.getsid(p voidptr) i32
+fn C.getpgid(p &f64) i32
+fn f0(p &int) {}
+fn f1(p &u8) {}
+fn f2(p &char) {}
+fn f3(p &i32) {}
+fn f4(p &u32) {}
+fn f6(p &S_) {}
+fn f7(p voidptr) {}
+fn f8(p &f64) {}
+fn main() {
+	if false {
+	BODY
+	}
+	println(1)
+}
+---
+mut x := u8(1)\nf0(&x)
+mut x := 1.5\nf0(&x)
+mut x := i8(1)\nf0(&x)
+f0(c'a')
+f0(u8(0))
+mut x := u32(1)\nC.rmdir(&x)
+mut x := S_{}\nC.rmdir(&x)
+mut x := true\nC.rmdir(&x)
+mut x := 1\nC.unlink(&x)
+mut x := u32(1)\nC.unlink(&x)
+mut x := S_{}\nC.unlink(&x)
+mut x := i8(1)\nf2(&x)
+C.unlink(1)
+mut x := u8(1)\nf3(&x)
+mut x := S_{}\nf3(&x)
+mut x := i8(1)\nf3(&x)
+C.ctermid(c'a')
+f3(1)
+mut x := u8(1)\nf4(&x)
+mut x := S_{}\nf4(&x)
+mut x := i8(1)\nf4(&x)
+C.setlogin(c'a')
+f4(1)
+mut x := i32(1)\nC.fclose(&x)
+mut x := u16(1)\nC.fclose(&x)
+C.fclose('a'.str)
+mut x := u8(1)\nf6(&x)
+mut x := u16(1)\nf6(&x)
+f6(c'a')
+C.getsid(1)
+mut x := 1\nf8(&x)
+mut x := i32(1)\nf8(&x)
+mut x := S_{}\nf8(&x)
+mut x := i8(1)\nf8(&x)
+C.getpgid(c'a')
+f8(1)

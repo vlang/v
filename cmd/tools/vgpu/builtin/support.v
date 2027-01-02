@@ -260,7 +260,11 @@ pub fn panic(s string) {
 
 // vgpu_missing returns the error of an index without an element: 0 for a map and 1 for the others.
 fn vgpu_missing(kind int) IError {
-	return if kind == 0 { error('map key does not exist') } else { error('none') }
+	return if kind == 0 {
+		error('map key does not exist')
+	} else {
+		error(if kind == 4 { '' } else { 'none' }) // 4 is a slice
+	}
 }
 
 // vgpu_unset ends main() when '!' or '?' follows a value that is missing. The value 2 is an option.
@@ -268,7 +272,7 @@ fn vgpu_missing(kind int) IError {
 fn vgpu_unset(kind int) {
 	match kind {
 		0 { panic('map key does not exist') }
-		1 { panic('result not set ()') }
+		1, 4 { panic('result not set ()') }
 		else { panic('option not set ()') }
 	}
 }
@@ -518,4 +522,155 @@ pub fn memdup_noscan(src voidptr, sz int) voidptr {
 @[unsafe]
 pub fn malloc_uncollectable(n int) &u8 {
 	return unsafe { malloc(n) }
+}
+
+// bytes_pointer_vstring returns the text up to a zero byte.
+@[unsafe]
+fn bytes_pointer_vstring(s &u8) string {
+	return unsafe { cstring_to_vstring(&char(s)) }
+}
+
+// bytes_pointer_vstring_with_len returns the text of len bytes.
+@[unsafe]
+fn bytes_pointer_vstring_with_len(s &u8, len int) string {
+	return unsafe { s.vbytes(len) }.bytestr()
+}
+
+// bytes_pointer_vstring_literal returns the text up to a zero byte.
+@[unsafe]
+fn bytes_pointer_vstring_literal(s &u8) string {
+	return unsafe { cstring_to_vstring(&char(s)) }
+}
+
+// bytes_pointer_vstring_literal_with_len returns the text of len bytes.
+@[unsafe]
+fn bytes_pointer_vstring_literal_with_len(s &u8, len int) string {
+	return unsafe { s.vbytes(len) }.bytestr()
+}
+
+// chars_pointer_vstring returns the text up to a zero byte.
+@[unsafe]
+fn chars_pointer_vstring(s &char) string {
+	return unsafe { cstring_to_vstring(s) }
+}
+
+// chars_pointer_vstring_with_len returns the text of len bytes.
+@[unsafe]
+fn chars_pointer_vstring_with_len(s &char, len int) string {
+	return unsafe { (&u8(s)).vbytes(len) }.bytestr()
+}
+
+// chars_pointer_vstring_literal returns the text up to a zero byte.
+@[unsafe]
+fn chars_pointer_vstring_literal(s &char) string {
+	return unsafe { cstring_to_vstring(s) }
+}
+
+// chars_pointer_vstring_literal_with_len returns the text of len bytes.
+@[unsafe]
+fn chars_pointer_vstring_literal_with_len(s &char, len int) string {
+	return unsafe { (&u8(s)).vbytes(len) }.bytestr()
+}
+
+fn C._NSGetArgc() voidptr
+fn C._NSGetArgv() voidptr
+
+// arguments returns the command line arguments after the name of the program.
+pub fn arguments() []string {
+	mut res := []string{}
+	unsafe {
+		count := int(*(&i32(C._NSGetArgc())))
+		argv := &u64(voidptr(*(&u64(C._NSGetArgv()))))
+		for i in 0 .. count {
+			res << cstring_to_vstring(&char(voidptr(argv[i])))
+		}
+	}
+	return res
+}
+
+// vcurrent_hash returns the commit of the compiler.
+pub fn vcurrent_hash() string {
+	return @VCURRENTHASH
+}
+
+// v_gettid returns an identifier of the thread.
+pub fn v_gettid() u64 {
+	mut tid := u64(0)
+	C.pthread_threadid_np(unsafe { nil }, &tid)
+	return tid
+}
+
+// utf32_to_str_no_malloc writes the UTF-8 encoding of the rune and a zero byte to buf.
+@[unsafe]
+pub fn utf32_to_str_no_malloc(code u32, mut buf &u8) string {
+	text := rune(if code > 0x10ffff || (code >= 0xd800 && code < 0xe000) {
+		0xfffd
+	} else {
+		int(code)
+	}).str()
+	unsafe { C.memcpy(buf, text.str, uint(text.len + 1)) }
+	return text
+}
+
+// utf32_decode_to_buffer writes the UTF-8 encoding of the rune to buf.
+@[unsafe]
+pub fn utf32_decode_to_buffer(code u32, mut buf &u8) int {
+	text := rune(if code > 0x10ffff || (code >= 0xd800 && code < 0xe000) {
+		0xfffd
+	} else {
+		int(code)
+	}).str()
+	unsafe { C.memcpy(buf, text.str, uint(text.len)) }
+	return text.len
+}
+
+// string_from_wide returns the text of UTF-16 units up to a zero.
+@[unsafe]
+pub fn string_from_wide(wstr &u16) string {
+	mut len := 0
+	for unsafe { wstr[len] } != 0 {
+		len++
+	}
+	return unsafe { string_from_wide2(wstr, len) }
+}
+
+// string_from_wide2 returns the text of len UTF-16 units. An unpaired surrogate keeps its three bytes.
+@[unsafe]
+pub fn string_from_wide2(wstr &u16, len int) string {
+	mut text := []u8{}
+	mut i := 0
+	for i < len {
+		unit := int(unsafe { wstr[i] })
+		i++
+		if unit >= 0xd800 && unit < 0xdc00 && i < len {
+			low := int(unsafe { wstr[i] })
+			if low >= 0xdc00 && low < 0xe000 {
+				text << rune(0x10000 + ((unit - 0xd800) << 10) + low - 0xdc00).str().bytes()
+				i++
+				continue
+			}
+		}
+		if unit >= 0xd800 && unit < 0xe000 {
+			text << u8(0xe0 | (unit >> 12))
+			text << u8(0x80 | ((unit >> 6) & 0x3f))
+			text << u8(0x80 | (unit & 0x3f))
+		} else {
+			text << rune(unit).str().bytes()
+		}
+	}
+	return text.bytestr()
+}
+
+fn C.statvfs(const_path &char, buf &C.statvfs) i32
+
+// vstrlen returns the length of the C string s.
+@[unsafe]
+pub fn vstrlen(s &u8) int {
+	return int(unsafe { C.strlen(&char(s)) })
+}
+
+// vstrlen_char returns the length of the C string s.
+@[unsafe]
+pub fn vstrlen_char(s &char) int {
+	return int(unsafe { C.strlen(s) })
 }

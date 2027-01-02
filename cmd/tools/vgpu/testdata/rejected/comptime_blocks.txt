@@ -1,0 +1,21 @@
+fn keep(a int, b int) ?(int, int) {
+	if a > b {
+		return none
+	}
+	return a, b
+}
+
+fn wrong(a &u64, b &u64) int {
+	return 0
+}
+
+fn main() {
+	mut ids := [u32(4), 5]
+	BODY
+	println(ids[0])
+}
+---
+ids.sort_with_compare(wrong)
+{ x := 4; println(x) }; println(x)
+{ println(*(&ids[0] + 1)) }
+a, b := keep(3, 2) or { keep(4, 3) }; println(a + b)

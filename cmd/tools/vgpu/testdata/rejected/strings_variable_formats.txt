@@ -1,0 +1,23 @@
+fn fail() !int {
+	return error('bad')
+}
+
+fn main() {
+	s := 'hello'
+	w := 8
+	a := [1, 2]
+	BODY
+	_ = s
+	_ = w
+	_ = a
+}
+---
+println('${s:(z)}')
+println('${s:(s)}')
+println('${s:(w)d}')
+println('${s:(w).(w)f}')
+println(a.count())
+println(a.count('a'))
+p := voidptr(64); println(unsafe { p - p })
+p := unsafe { &u16(voidptr(64)) }; println(p - p)
+fail() or { err.free() }

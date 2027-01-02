@@ -1,0 +1,29 @@
+struct Point {
+	x int
+}
+
+type Value = Point | int
+
+fn main() {
+	a := [1, 2]
+	m := {
+		'a': 1
+	}
+	p := Point{1}
+	v := Value(1)
+	o := ?int(1)
+	BODY
+	_ = a
+	_ = m
+	_ = p
+	_ = v
+	_ = o
+}
+---
+println('${a:x}')
+println('${a:.2f}')
+println('${m:d}')
+println('${p:x}')
+println('${v:f}')
+println(a.str(1))
+println(p.str(2))

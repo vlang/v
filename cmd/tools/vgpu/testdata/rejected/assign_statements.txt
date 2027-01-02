@@ -1,0 +1,29 @@
+struct Sub {
+mut:
+	n int
+}
+
+struct Item {
+	ro Sub
+	n  int
+}
+
+fn (i Item) next() Item {
+	return i
+}
+
+fn inc(mut s Sub) {
+	s.n++
+}
+
+fn main() {
+	i := Item{}
+	BODY
+}
+---
+i.next().n
+inc(mut i.next().ro)
+i.ro.n = 1
+s := Sub{}\ninc(mut s)
+{\ny := 1\nprintln(y)\n}\nprintln(y)
+i.next().none_such()

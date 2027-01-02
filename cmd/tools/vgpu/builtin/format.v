@@ -745,3 +745,15 @@ fn parse_digits(text string, wanted int, size int) (u64, int) {
 	}
 	return value, 0
 }
+
+// variable_width adds a width, where a negative one aligns to the left, and a precision to a format.
+fn variable_width(format u64, width int, precision int) u64 {
+	size := if width < 0 { -width } else { width }
+	left := if width < 0 { format_left } else { u64(0) }
+	return format | left | ((u64(size) & 65535) << 16) | ((u64(precision) & 65535) << 32)
+}
+
+// utf8_str_visible_length returns the number of columns of a text in a terminal.
+pub fn utf8_str_visible_length(s string) int {
+	return display_width(s)
+}
