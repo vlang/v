@@ -17423,6 +17423,22 @@ fn fixed_storage_node_scan_thread(arg voidptr) voidptr {
 	return scope
 }
 
+// fixed_candidate_node_may_match is const_ref_node_may_match_fixed_candidate
+// with the identifier test and the selector's member filter in place. The scan
+// asks for every identifier, selector base, index base and call argument of the
+// tree, nearly all of them identifiers that match no candidate; only a paren or
+// a selector whose member passes the filter makes the call.
+@[inline]
+fn (g &FlatGen) fixed_candidate_node_may_match(node &flat.Node, scan &FixedStorageNodeScanArgs, mut cache []FixedStorageCandidateNameCacheEntry) bool {
+	if node.kind == .ident {
+		return g.fixed_storage_candidate_ident_matches(node.value, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut cache)
+	}
+	if node.kind == .paren || (node.kind == .selector && node.children_count > 0 && scan.short_filter.may_match(node.value)) {
+		return g.const_ref_node_may_match_fixed_candidate(node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut cache)
+	}
+	return false
+}
+
 fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs) {
 	mut candidate_name_cache := []FixedStorageCandidateNameCacheEntry{len: 4096}
 	for idx := scan.start; idx < scan.end; idx++ {
@@ -17456,7 +17472,7 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 				}
 				base_id := g.a.child(node, 0)
 				base_node := g.a.node(base_id)
-				if g.const_ref_node_may_match_fixed_candidate(base_node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
+				if g.fixed_candidate_node_may_match(base_node, scan, mut candidate_name_cache) {
 					g.mark_const_ref_descendants(mut scan.fixed_safe_refs, base_id)
 					scan.index_base_items << FixedStorageConstRefItem{
 						id: base_id
@@ -17468,7 +17484,7 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 				if node.children_count > 0 {
 					base_id := g.a.child(node, 0)
 					base_node := g.a.node(base_id)
-					if g.const_ref_node_may_match_fixed_candidate(base_node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
+					if g.fixed_candidate_node_may_match(base_node, scan, mut candidate_name_cache) {
 						if node.value == 'len' {
 							g.mark_const_ref_descendants(mut scan.fixed_safe_refs, base_id)
 						} else {
@@ -17481,7 +17497,7 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 						}
 					}
 				}
-				if g.const_ref_node_may_match_fixed_candidate(node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
+				if g.fixed_candidate_node_may_match(node, scan, mut candidate_name_cache) {
 					scan.ref_items << FixedStorageConstRefItem{
 						id: flat.NodeId(idx)
 						at: idx
@@ -17496,7 +17512,7 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 				if fn_node.kind == .selector && fn_node.children_count > 0 {
 					base_id := g.a.child(fn_node, 0)
 					base_node := g.a.node(base_id)
-					if g.const_ref_node_may_match_fixed_candidate(base_node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
+					if g.fixed_candidate_node_may_match(base_node, scan, mut candidate_name_cache) {
 						scan.call_base_items << FixedStorageConstRefItem{
 							id: base_id
 							at: idx
@@ -17510,7 +17526,7 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 				for ai in 1 .. node.children_count {
 					arg_id := g.a.child(node, ai)
 					arg_node := g.a.node(arg_id)
-					if g.const_ref_node_may_match_fixed_candidate(arg_node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
+					if g.fixed_candidate_node_may_match(arg_node, scan, mut candidate_name_cache) {
 						scan.call_base_items << FixedStorageConstRefItem{
 							id: arg_id
 							at: idx
@@ -17519,7 +17535,7 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 				}
 			}
 			.ident, .paren {
-				if g.const_ref_node_may_match_fixed_candidate(node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
+				if g.fixed_candidate_node_may_match(node, scan, mut candidate_name_cache) {
 					scan.ref_items << FixedStorageConstRefItem{
 						id: flat.NodeId(idx)
 						at: idx
