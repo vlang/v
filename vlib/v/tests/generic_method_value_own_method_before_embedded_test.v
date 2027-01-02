@@ -40,8 +40,16 @@ fn (a FirstAlias) names[U](u U) string {
 	return 'alias ${u}'
 }
 
+struct FirstHolder {
+	FirstAlias
+}
+
 struct FirstPlain {
 	FirstInner
+}
+
+struct LastHolder {
+	LastAlias
 }
 
 type LastAlias = LastInner
@@ -156,8 +164,22 @@ fn last_plain_names[T](r LastPlain, x T) string {
 	return f(x) + '|' + r.names[T](x) + '|' + r.names(x)
 }
 
+fn first_holder_names[T](r FirstHolder, x T) string {
+	f := r.names[T]
+	return f(x) + '|' + r.names[T](x) + '|' + r.names(x)
+}
+
+fn first_holder_deep[T](r FirstHolder, x T) string {
+	f := r.deep[T]
+	return f(x) + '|' + r.deep[T](x) + '|' + r.deep(x)
+}
+
 fn test_first() {
 	inner := FirstInner{1}
+	assert first_holder_names(FirstHolder{FirstAlias(inner)}, 2) == 'alias 2|alias 2|alias 2'
+	assert first_holder_names(FirstHolder{FirstAlias(inner)}, 's') == 'alias s|alias s|alias s'
+	assert first_holder_deep(FirstHolder{FirstAlias(inner)}, 2) == 'inner 1 2|inner 1 2|inner 1 2'
+	assert first_holder_deep(FirstHolder{FirstAlias(inner)}, 's') == 'inner 1 s|inner 1 s|inner 1 s'
 	assert first_inner_names(inner, 2) == 'inner 1 2|inner 1 2|inner 1 2'
 	assert first_inner_names(inner, 's') == 'inner 1 s|inner 1 s|inner 1 s'
 	assert first_outer_names(FirstOuter{inner}, 2) == 'outer 2|outer 2|outer 2'
@@ -174,8 +196,22 @@ fn test_first() {
 	assert first_plain_names(FirstPlain{inner}, 's') == 'inner 1 s|inner 1 s|inner 1 s'
 }
 
+fn last_holder_names[T](r LastHolder, x T) string {
+	f := r.names[T]
+	return f(x) + '|' + r.names[T](x) + '|' + r.names(x)
+}
+
+fn last_holder_deep[T](r LastHolder, x T) string {
+	f := r.deep[T]
+	return f(x) + '|' + r.deep[T](x) + '|' + r.deep(x)
+}
+
 fn test_last() {
 	inner := LastInner{1}
+	assert last_holder_names(LastHolder{LastAlias(inner)}, 2) == 'alias 2|alias 2|alias 2'
+	assert last_holder_names(LastHolder{LastAlias(inner)}, 's') == 'alias s|alias s|alias s'
+	assert last_holder_deep(LastHolder{LastAlias(inner)}, 2) == 'inner 1 2|inner 1 2|inner 1 2'
+	assert last_holder_deep(LastHolder{LastAlias(inner)}, 's') == 'inner 1 s|inner 1 s|inner 1 s'
 	assert last_inner_names(inner, 2) == 'inner 1 2|inner 1 2|inner 1 2'
 	assert last_inner_names(inner, 's') == 'inner 1 s|inner 1 s|inner 1 s'
 	assert last_outer_names(LastOuter{inner}, 2) == 'outer 2|outer 2|outer 2'

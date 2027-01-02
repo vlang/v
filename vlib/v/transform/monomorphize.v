@@ -689,6 +689,8 @@ fn (mut t Transformer) cloned_generic_method_value_key(node Node, module_name st
 		if rank < best_rank {
 			best = key
 			best_rank = rank
+			// Its own method: no other one can come before it.
+			if rank == 0 { break }
 		}
 	}
 	return if best == '' { none } else { best }
@@ -760,7 +762,11 @@ fn (t &Transformer) generic_method_value_declaring_receiver(receiver_type_id u32
 					field.typ
 				})
 				syntax := source_type_syntax(field_type)
-				pending << if syntax.generic_app_valid() {
+				spelling := t.generic_receiver_spelling(field_type, info.module)
+				pending << if !syntax.generic_app_valid() && t.tc.type_aliases.contains(spelling) {
+					// An embedded alias can have its own methods.
+					spelling
+				} else if syntax.generic_app_valid() {
 					flat.source_type_composition_two(.concat, t.normalize_type_in_module(syntax.generic_app_base(), info.module), syntax.generic_app_legacy_suffix())
 				} else {
 					t.normalize_type_in_module(field_type, info.module)
@@ -8851,6 +8857,7 @@ fn (mut t Transformer) unshadowed_generic_call_decl_key(id NodeId, node Node, ca
 				if rank < best_rank {
 					best_key = key
 					best_rank = rank
+					if rank == 0 { break }
 				}
 			}
 		}
