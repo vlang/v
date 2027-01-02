@@ -308,9 +308,19 @@ fn vls_part_starting_with(source string, from int, to int, word string) ?int {
 	return at
 }
 
+// vls_selected_type_name returns the full name of the type that the current file selects as `name`
+// over a type of its module (see qualify_shadowing_selective_imports), and any other name as it is.
+fn (tc &TypeChecker) vls_selected_type_name(name string) string {
+	if tc.a.selected_type_names.len == 0 {
+		return name
+	}
+	return tc.a.selected_type_names['${tc.cur_file}\x00${name}'] or { name }
+}
+
 // vls_type_definition is where the type `name` is declared: the name after
 // `struct`, `interface`, `enum` or `type`.
-fn (tc &TypeChecker) vls_type_definition(name string) ?VlsPos {
+fn (tc &TypeChecker) vls_type_definition(written string) ?VlsPos {
+	name := tc.vls_selected_type_name(written)
 	short := name.all_after_last('.')
 	name_id := flat.source_type_id(name)
 	index := tc.first_type_declaration_ids[tc.qualify_type_name(name_id)] or {

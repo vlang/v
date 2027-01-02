@@ -12,7 +12,7 @@ const source_context_after = 2
 fn formatted_message(kind string, message string) string {
 	// Diagnostics name a sum type variant as `Expr.Count`, never by its hidden struct, and
 	// a type constant as `User.max_age`.
-	shown := flat.display_type_constants(flat.demangle_named_variants(message))
+	shown := flat.display_import_names(flat.display_type_constants(flat.demangle_named_variants(message)))
 	return '${ansi.bold(ansi.color(kind, kind))} ${shown}'
 }
 

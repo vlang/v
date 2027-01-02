@@ -68,6 +68,16 @@ fn (mut p Parser) lower_type_constants() {
 	for _, scope in scopes {
 		p.check_type_constants(scope)
 	}
+	// The types that each file selects from an import over those of its own module.
+	mut selected := map[int]map[string]bool{}
+	for raw in p.a.file_node_ids {
+		if key := file_modules[int(raw)] {
+			names := p.selected_over_own_types(p.a.nodes[raw], scopes[key], scopes, dir_modules)
+			if names.len > 0 {
+				selected[p.a.nodes[raw].pos.id] = names.clone()
+			}
+		}
+	}
 	builtin_names := if key := dir_modules['builtin'] {
 		visible_type_constants(scopes[key], '')
 	} else {
@@ -77,6 +87,9 @@ fn (mut p Parser) lower_type_constants() {
 		key := file_modules[int(raw)] or { continue }
 		file := p.a.nodes[raw]
 		mut uses := visible_type_constants(scopes[key], '')
+		if names := selected[file.pos.id] {
+			p.remove_hidden_type_constants(names, scopes[key], selected, mut uses)
+		}
 		for name, target in builtin_names {
 			if name !in uses {
 				uses[name] = target
@@ -90,6 +103,59 @@ fn (mut p Parser) lower_type_constants() {
 		}
 		for child in p.a.children_of(file) {
 			p.lower_type_constant_uses(child, uses)
+		}
+	}
+}
+
+// selected_over_own_types returns the types that `file` selects with `import mod { User }` while
+// another file of its module declares a type of that name.
+fn (p &Parser) selected_over_own_types(file flat.Node, own &TypeConstantScope, scopes map[string]TypeConstantScope, dir_modules map[string]string) map[string]bool {
+	mut names := map[string]bool{}
+	mut pending := p.a.children_of(file).clone()
+	for pending.len > 0 {
+		id := pending.pop()
+		if int(id) < 0 {
+			continue
+		}
+		node := p.a.node(id)
+		if node.kind in [.block, .comptime_if] {
+			pending << p.a.children_of(node)
+			continue
+		}
+		if node.kind != .import_decl || node.children_count == 0 {
+			continue
+		}
+		dir := p.a.resolved_module_dirs[node.value] or { continue }
+		imported := scopes[dir_modules[dir] or { continue }] or { continue }
+		for child in p.a.children_of(node) {
+			name := p.a.node(child).value
+			own_id := own.types[name] or { continue }
+			imported_id := imported.types[name] or { continue }
+			if p.a.node(own_id).pos.id != file.pos.id && p.a.node(imported_id).op == .arrow {
+				names[name] = true
+			}
+		}
+	}
+	return names
+}
+
+// remove_hidden_type_constants removes the constants of the module's own types `names` from the
+// uses of a file that selects other types of those names. The constants that such a file declares
+// stay.
+fn (p &Parser) remove_hidden_type_constants(names map[string]bool, own &TypeConstantScope, selected map[int]map[string]bool, mut uses map[string]string) {
+	mut kept := map[string]bool{}
+	for id in own.constants {
+		constant := p.a.node(id)
+		owner, name := flat.decode_type_constant_name(constant.value) or { continue }
+		if selecting := selected[constant.pos.id] {
+			if owner in selecting {
+				kept['${owner}.${name}'] = true
+			}
+		}
+	}
+	for name in uses.keys() {
+		if name.all_before('.') in names && name !in kept {
+			uses.delete(name)
 		}
 	}
 }

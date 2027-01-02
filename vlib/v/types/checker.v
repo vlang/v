@@ -3483,6 +3483,13 @@ fn (mut tc TypeChecker) index_file_declarations(a &flat.FlatAst, entries []i32) 
 			if node.typ != 0 {
 				tc.file_import_alias_paths['${file_name}\x00${node.typ_text()}'] = path
 			}
+			if a.full_import_types.len > 0 && a.full_import_types['${file_name}\x00${node.value}'] {
+				// Another import can have the full name as its alias.
+				if '${file_name}\x00${node.value}' !in tc.file_import_alias_paths {
+					tc.file_import_alias_paths['${file_name}\x00${node.value}'] = path
+				}
+				tc.file_import_alias_paths['${file_name}\x00${flat.import_marker_name(node.typ_text())}'] = path
+			}
 			if path.contains('.') {
 				suffix_key := '${file_name}\x00${path.all_after_last('.')}'
 				if suffix_key !in tc.file_import_suffix_paths {
@@ -5155,6 +5162,9 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 			.import_decl {
 				tc.imports[node.typ_text()] = node.value
 				tc.register_file_import(node.typ_text(), node.value)
+				if a.full_import_types['${tc.cur_file}\x00${node.value}'] {
+					tc.register_file_import(flat.import_marker_name(node.typ_text()), node.value)
+				}
 				tc.register_selective_imports(node)
 			}
 			.enum_decl {
@@ -8912,6 +8922,8 @@ fn (tc &TypeChecker) import_is_used(import_id flat.NodeId, import_node flat.Node
 	alias_id := import_node.typ
 	alias_text := import_node.typ_text()
 	module_c_prefix := '${module_path}.C.'
+	// A type that qualify_shadowing_selective_imports wrote in full has the resolved path.
+	resolved_path_id := flat.source_type_id(import_node.value)
 	mut selective_names := []string{cap: int(import_node.children_count)}
 	mut selective_name_ids := []u32{cap: int(import_node.children_count)}
 	for i in 0 .. import_node.children_count {
@@ -8977,7 +8989,7 @@ fn (tc &TypeChecker) import_is_used(import_id flat.NodeId, import_node flat.Node
 		}
 		if node.kind == .selector && node.children_count > 0 {
 			base := tc.a.child_node(&node, 0)
-			if base.kind == .ident && base.value == alias_text {
+			if base.kind == .ident && flat.written_import_name(base.value) == alias_text {
 				return true
 			}
 			if base.kind == .ident && base.value == 'C'
@@ -9000,6 +9012,9 @@ fn (tc &TypeChecker) import_is_used(import_id flat.NodeId, import_node flat.Node
 		if node.kind != .sql_expr && (type_id_contains_qualified_import(node.typ, alias_id)
 			|| (value_has_dot && type_text_contains_qualified_import(value_text, alias_text))
 			|| type_id_contains_qualified_import(node.typ, module_path_id)
+			|| (resolved_path_id != module_path_id
+				&& (type_id_contains_qualified_import(node.typ, resolved_path_id)
+					|| type_id_contains_qualified_import(node.source_value, resolved_path_id)))
 			|| (value_has_dot && type_text_contains_qualified_import(value_text, module_path))) {
 			return true
 		}

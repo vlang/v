@@ -2759,6 +2759,11 @@ println('Name: ${name}')
 current_os := user_os()
 println('Your OS is ${current_os}.')
 ```
+
+A selective import applies to its own file. When it names a type, and another file of the same
+module declares a type with that name, the file with the import uses the imported type. The other
+files of the module keep using their own.
+
 ### Module hierarchy
 
 > [!NOTE]

@@ -1385,7 +1385,8 @@ fn (tc &TypeChecker) vls_enum_value_hover(enum_name_id u32, field string) string
 
 // vls_type_declaration is how V1 describes a type: `struct Name`, `enum Name`,
 // `interface Name`, `type Name = Parent` or `type Name = A | B`.
-fn (tc &TypeChecker) vls_type_declaration(name string) ?string {
+fn (tc &TypeChecker) vls_type_declaration(written string) ?string {
+	name := tc.vls_selected_type_name(written)
 	if name.len == 0 {
 		return none
 	}

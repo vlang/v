@@ -3094,7 +3094,7 @@ fn (mut tc TypeChecker) record_match_duplicate(branch &flat.Node, branch_index i
 			pos = token.new_span(pos.id, first_pos.offset, pos.end)
 		}
 	}
-	tc.record_error_at(.condition_mismatch, 'match case `${display}` is handled more than once', cond_id, pos)
+	tc.record_error_at(.condition_mismatch, 'match case `${flat.display_import_names(display)}` is handled more than once', cond_id, pos)
 }
 
 fn (tc &TypeChecker) match_condition_pattern_key(id flat.NodeId) (string, string) {
@@ -3260,7 +3260,8 @@ fn (tc &TypeChecker) match_condition_diagnostic_pos(id flat.NodeId) token.Pos {
 		}
 		return pos
 	}
-	if node.kind == .ident {
+	if node.kind == .ident || flat.is_import_marker_name(tc.a.child_node(node, 0).value) {
+		// The second is a selected type, which the source has as an identifier too.
 		return tc.node_value_diagnostic_pos(id)
 	}
 	return node.pos
@@ -3624,6 +3625,7 @@ fn (mut tc TypeChecker) check_is_expr(id flat.NodeId, node flat.Node) {
 		if flat.source_type_syntax(pattern_syntax.first_dot_prefix()).lowercase_value_ident()
 			&& module_alias != tc.cur_module
 			&& tc.current_file_import_path_for_alias(module_alias) == none
+			&& tc.current_file_import_path_for_alias(node.value_text().all_before_last('.')) == none
 			&& !tc.is_own_module_alias(module_alias) {
 			tc.record_error_at(.unknown_type, 'unknown module `${module_alias}`', id, tc.type_diagnostic_pos(id, module_alias))
 			return
@@ -7688,6 +7690,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		return
 	}
 	// Check imported enum visibility before resolving a valid member.
+	mut imported_enum_id := u32(0)
 	if base.kind == .selector && base.children_count > 0 {
 		module_node := tc.a.child_node(&base, 0)
 		if module_node.kind == .ident && tc.has_active_import(module_node.value)
@@ -7698,6 +7701,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 			}
 			enum_name_id := module_type_spelling_id(display_module_name, base.value)
 			if resolved_enum_name_source_id := tc.resolve_enum_name(enum_name_id) {
+				imported_enum_id = resolved_enum_name_source_id
 				tc.register_synth_type(base_id, tc.declared_enum_type(resolved_enum_name_source_id))
 				// Declaration visibility is keyed by symbol strings.
 				enum_name := '${display_module_name}.${base.value}'
@@ -7723,10 +7727,15 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 	}
 	// `Color.nope`: the enum is a namespace below, which accepts any member, so a
 	// value the enum does not declare would otherwise pass unnoticed.
-	if base.kind == .ident && tc.ident_may_be_type(base.value) {
-		if enum_name_source_id := tc.resolve_enum_name(base.source_value_id()) {
+	if (base.kind == .ident && tc.ident_may_be_type(base.value)) || imported_enum_id != 0 {
+		base_type_id := if imported_enum_id != 0 {
+			imported_enum_id
+		} else {
+			base.source_value_id()
+		}
+		if enum_name_source_id := tc.resolve_enum_name(base_type_id) {
 			if !tc.enum_has_field(enum_name_source_id, node.value)
-				&& !tc.enum_member_is_callable(enum_name_source_id, base.source_value_id(), node.value) {
+				&& !tc.enum_member_is_callable(enum_name_source_id, base_type_id, node.value) {
 				enum_name := flat.source_type_name(enum_name_source_id)
 				tc.record_value_error(.unknown_field, 'unknown enum field `${node.value}` for `${enum_name}`', id)
 				tc.register_synth_type(id, tc.declared_enum_type(enum_name_source_id))
