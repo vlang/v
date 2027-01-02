@@ -12422,10 +12422,15 @@ fn markused_c_name(name string) string {
 
 // A literal cast can bypass the type interner. Check the original spelling
 // as well, excluding builtin's own u128 method bodies.
+@[direct_array_access]
 fn integer_runtime_helpers(a &flat.FlatAst, tc &types.TypeChecker) (bool, bool) {
 	mut multi := tc.custom_integer_widths().any(it > 64)
 	mut packed := false
 	mut builtin := false
+	// Both questions below depend on the spelling alone, and the nodes of a
+	// program share a few thousand of them: ask each spelling once.
+	// Bit 0: not a wide integer. Bit 1: not a packed array.
+	mut asked := []u8{len: 4096}
 	for i in 0 .. a.nodes.len {
 		node := &a.nodes[i]
 		// Scripts without an explicit module declaration still start a new module.
@@ -12437,11 +12442,26 @@ fn integer_runtime_helpers(a &flat.FlatAst, tc &types.TypeChecker) (bool, bool) 
 		} else {
 			node.typ
 		}
-		if !multi && id != 0 && flat.integer_width(flat.source_type_name(id)) > 64 { multi = true }
+		if !multi && id != 0 {
+			if int(id) >= asked.len {
+				asked << []u8{len: int(id) + 1 - asked.len + asked.len / 2}
+			}
+			if asked[int(id)] & 1 == 0 {
+				asked[int(id)] |= 1
+				if flat.integer_width(flat.source_type_name(id)) > 64 { multi = true }
+			}
+		}
 		if !packed && node.kind in [.array_init, .field_decl, .param, .type_decl, .fn_decl] {
-			if info := flat.packed_array(if id != 0 { id } else { node.source_value_id() }) {
-				packed = true
-				multi = multi || info.bits > 64
+			packed_id := if id != 0 { id } else { node.source_value_id() }
+			if int(packed_id) >= asked.len {
+				asked << []u8{len: int(packed_id) + 1 - asked.len + asked.len / 2}
+			}
+			if packed_id != 0 && asked[int(packed_id)] & 2 == 0 {
+				asked[int(packed_id)] |= 2
+				if info := flat.packed_array(packed_id) {
+					packed = true
+					multi = multi || info.bits > 64
+				}
 			}
 		}
 		if packed && multi { break }
