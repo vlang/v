@@ -1,0 +1,62 @@
+enum Color {
+	red
+	blue
+}
+
+@[flag]
+enum Perm {
+	read
+	write
+}
+
+struct Box {
+	value int
+}
+
+type MyBool = bool
+type MyColor = Color
+type MyChar = char
+type BoolPtr = &bool
+type ColorPtr = &Color
+
+fn main() {
+	b := true
+	c := Color.blue
+	perm := Perm.read | Perm.write
+	ch := char(65)
+	mb := MyBool(true)
+	mc := MyColor(Color.blue)
+	mch := MyChar(65)
+
+	_ = &bool(b)
+	_ = &&bool(b)
+	_ = &Box(b)
+	_ = &Box(true)
+	_ = BoolPtr(b)
+	_ = voidptr(b)
+	_ = byteptr(b)
+	_ = &bool(mb)
+	_ = &MyBool(mb)
+
+	_ = &Color(c)
+	_ = &&Color(c)
+	_ = &Box(Color.blue)
+	_ = ColorPtr(c)
+	_ = charptr(c)
+	_ = &Color(mc)
+	_ = &Perm(perm)
+
+	_ = &char(ch)
+	_ = &char(mch)
+
+	// Valid inside unsafe and for address-of / pointer-to-pointer casts.
+	_ = unsafe { &bool(b) }
+	_ = unsafe { &&bool(b) }
+	_ = unsafe { &Color(c) }
+	_ = unsafe { &&Color(c) }
+	_ = unsafe { &char(ch) }
+	_ = &b
+	_ = &c
+	_ = &bool(&b)
+	_ = &Color(&c)
+}
