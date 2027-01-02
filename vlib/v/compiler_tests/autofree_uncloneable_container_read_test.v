@@ -1,13 +1,19 @@
 import os
 
 // Under -autofree, a read that moves an element out of a container clears the slot.
-// A type with its own free() and no clone() can't be copied instead, so such a read
-// is a compile error that asks for clone().
+// A type with no clone() and a free() that does more than free its own fields can't be
+// copied instead, so such a read is a compile error that asks for clone().
 const row_types = 'struct Row {
 	id []u8
 }
 
-fn (mut r Row) free() {}
+fn release(id []u8) {
+	println(id.len)
+}
+
+fn (mut r Row) free() {
+	release(r.id)
+}
 
 struct Change {
 	before Row
