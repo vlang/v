@@ -3205,11 +3205,13 @@ fn (t &Transformer) static_assoc_type_candidates(type_id u32) []u32 {
 	if imported := t.selective_import_type_name_for_file(t.cur_file, type_id) {
 		t.add_static_assoc_type_candidate(mut candidates, imported)
 	}
-	t.add_static_assoc_type_candidate(mut candidates, type_id)
+	// The bare name is the key of a type of `main`: the type of this module, which
+	// can have the same name, comes first.
 	if !is_dotted_type(type_id) && t.cur_module.len > 0 && t.cur_module != 'main'
 		&& t.cur_module != 'builtin' {
 		t.add_static_assoc_type_candidate(mut candidates, type_in_module(t.cur_module, type_id))
 	}
+	t.add_static_assoc_type_candidate(mut candidates, type_id)
 	if !isnil(t.tc) {
 		qname := t.tc.qualify_type_name(type_id)
 		t.add_static_assoc_type_candidate(mut candidates, qname)

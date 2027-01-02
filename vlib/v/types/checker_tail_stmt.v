@@ -8938,6 +8938,15 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 	}
 	if generic_fn_type := tc.explicit_generic_fn_value_type(node) {
 		tc.check_generic_fn_value_constraints(id, node)
+		if generic_base_node.kind == .selector {
+			if name := tc.generic_call_base_name(generic_base_node) {
+				if _, _ := flat.decode_static_type_method_name(name) {
+					// The static method it names, for markused and the monomorphization:
+					// its type can share its name with types of other modules.
+					tc.remember_resolved_call(id, name)
+				}
+			}
+		}
 		tc.register_synth_type(id, generic_fn_type)
 		return
 	}
@@ -10583,7 +10592,7 @@ fn (mut tc TypeChecker) check_unbound_instance_method_value(id flat.NodeId, node
 	return true
 }
 
-pub fn (tc &TypeChecker) static_assoc_fn_key_for_base(type_ident_id u32, method string) ?string {
+fn (tc &TypeChecker) static_assoc_fn_key_for_base(type_ident_id u32, method string) ?string {
 	if method == '' {
 		return none
 	}
@@ -10601,9 +10610,11 @@ pub fn (tc &TypeChecker) static_assoc_fn_key_for_base(type_ident_id u32, method 
 		return none
 	}
 	mut direct_candidates := []u32{}
-	tc.add_static_assoc_type_candidate(mut direct_candidates, type_ident_id)
+	// The bare name is the key of a type of `main`: the type of this module, which
+	// can have the same name, comes first.
 	tc.add_static_assoc_type_candidate(mut direct_candidates,
 		tc.qualify_type_name(type_ident_id))
+	tc.add_static_assoc_type_candidate(mut direct_candidates, type_ident_id)
 	for type_id in direct_candidates {
 		key := flat.encode_static_type_method_name(flat.source_type_name(type_id), method)
 		if tc.fn_signature_known(key) {
