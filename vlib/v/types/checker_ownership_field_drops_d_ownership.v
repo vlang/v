@@ -467,9 +467,10 @@ fn (mut tc TypeChecker) field_drop_add_error_holders(mut scan FieldDropScan) {
 // ownership_copy_guarded_field reports whether the guard `if name := x.err {` needs a copy of the
 // field `source_id`, and makes lowering create it. The body can replace the field, as in
 // `if err := x.err { x.err = none return err }`, which frees the previous value. A body that only
-// returns the value needs no copy, and neither does a field that no assignment replaces. Only an
-// interface is copied, such as an error: a copy of a struct can be slow, so its field leaks the
-// previous value instead.
+// returns the value needs no copy, and neither does a field that no assignment replaces. An
+// interface, such as an error, is always copied otherwise. Another value is copied if the body
+// assigns a value that must be freed, or calls a function that could do so. The copy is as for
+// `name := x.err or {`.
 fn (mut tc TypeChecker) ownership_copy_guarded_field(name string, source_id flat.NodeId, typ Type) bool {
 	clean_id := tc.ownership_unwrap_expr(source_id)
 	guard_id := tc.direct_parent_id(source_id)
@@ -479,15 +480,20 @@ fn (mut tc TypeChecker) ownership_copy_guarded_field(name string, source_id flat
 	}
 	guard := tc.a.node(guard_id)
 	branch := tc.a.node(tc.direct_parent_id(guard_id))
-	mut is_safe := !tc.ownership_cur_fn_is_manualfree() && guard.kind == .decl_assign
+	is_safe := !tc.ownership_cur_fn_is_manualfree() && guard.kind == .decl_assign
 		&& guard.children_count == 2 && branch.kind == .if_expr && branch.children_count > 1
-		&& !tc.a.child_node(guard, 0).is_mut
-		&& tc.ownership_drop_methods_for_type(typ).len > 0
+		&& !tc.a.child_node(guard, 0).is_mut && tc.ownership_type_requires_destruction(typ)
 		&& tc.ownership_default_clone_missing_method(typ) == none
 		&& tc.ownership_borrowed_copy_missing_clone(clean_id, typ) == none
-	needs_copy := is_safe && tc.ownership.replaced_fields[tc.a.node(clean_id).value]
-		&& !tc.ownership_only_returns_value(tc.a.child(branch, 1), name)
-	is_safe = is_safe && (!needs_copy || unalias_type(typ) is Interface)
+	mut needs_copy := false
+	if is_safe && tc.ownership.replaced_fields[tc.a.node(clean_id).value] {
+		body := tc.a.child(branch, 1)
+		needs_copy = !tc.ownership_only_returns_value(body, name)
+		if needs_copy && unalias_type(typ) !is Interface {
+			needs_copy = tc.ownership_body_assigns_field(body)
+				|| tc.ownership_body_calls_function(body)
+		}
+	}
 	mut st := tc.ownership_state()
 	st.guarded_fields[int(source_id)] = is_safe && st.guarded_fields[int(source_id)] or { true }
 	if !needs_copy || !is_safe {
@@ -496,6 +502,43 @@ fn (mut tc TypeChecker) ownership_copy_guarded_field(name string, source_id flat
 	st.borrowed_projection_actions[int(source_id)] = .clone_value
 	st.borrowed_projection_actions[int(clean_id)] = .clone_value
 	return true
+}
+
+// ownership_body_assigns_field reports whether the code `id` replaces a value that must be freed.
+// That can be the guarded field, or an object that contains it.
+fn (tc &TypeChecker) ownership_body_assigns_field(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind in [.assign, .selector_assign, .index_assign] && node.op == .assign {
+		for i := 0; i < node.children_count; i += 2 {
+			target := tc.resolve_type(tc.a.child(node, i))
+			if target is Unknown || tc.ownership_type_requires_destruction(target) {
+				return true
+			}
+		}
+	}
+	return tc.a.children_of(node).any(tc.ownership_body_assigns_field(it))
+}
+
+// ownership_body_calls_function reports whether the code `id` calls a function that could assign
+// a field: any except those of `builtin`, which can't know the types of the program.
+fn (tc &TypeChecker) ownership_body_calls_function(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .sql_expr, .asm_stmt] {
+		return true
+	}
+	if node.kind == .call {
+		name := tc.resolved_call_name(id) or { return true }
+		if !tc.ownership_fn_declared_in_builtin(name) {
+			return true
+		}
+	}
+	return tc.a.children_of(node).any(tc.ownership_body_calls_function(it))
 }
 
 // ownership_only_returns_value reports whether the code `id` uses the variable `name` only in

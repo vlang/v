@@ -196,6 +196,13 @@ error, moves it, or only looks at it. A cast, a channel, `unsafe`, or a generic 
 `@[manualfree]` function can share the error. The assignment then leaks the previous
 one instead.
 
+The same applies to an option field of any type that needs cleanup, such as `?string`,
+`?[]string` or `?Profile`. An `if` guard over such a field, `if value := x.field`,
+copies the value when its body replaces the field, so the assignment then frees the
+previous value too. A guard over an interface always copies the value in that case.
+A guard over another type copies it only if the body assigns a value that must be freed
+or calls a function that could do so. A body that only returns the value makes no copy.
+
 ## Temporary method receivers
 
 A fresh owned value used as a method receiver is released after the call when
