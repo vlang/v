@@ -13289,25 +13289,34 @@ fn (mut g FlatGen) call_returns_concrete_optional(id flat.NodeId, node flat.Node
 }
 
 fn (g &FlatGen) call_declared_return_type_text(id flat.NodeId, node flat.Node) ?u32 {
-	mut candidates := []string{}
+	// The candidates in order: the resolved name, the target, its normalized
+	// key and its C name. The first one usually answers, so derive the later
+	// ones only when they are needed.
 	if resolved := g.resolved_call_name(id) {
-		candidates << resolved
-	}
-	target := g.call_target_name(g.a.child(&node, 0))
-	candidates << target
-	candidates << g.normalize_call_key(target)
-	candidates << g.cname(target)
-	for candidate in candidates {
-		if candidate.len == 0 {
-			continue
-		}
-		if ret_source_id := g.tc.fn_ret_type_texts.type_id(candidate) {
+		if ret_source_id := g.fn_ret_type_text_for_candidate(resolved) {
 			return ret_source_id
 		}
-		if !candidate.contains('.') {
-			if ret_source_id := g.tc.fn_ret_type_texts.type_id('main.${candidate}') {
-				return ret_source_id
-			}
+	}
+	target := g.call_target_name(g.a.child(&node, 0))
+	if ret_source_id := g.fn_ret_type_text_for_candidate(target) {
+		return ret_source_id
+	}
+	if ret_source_id := g.fn_ret_type_text_for_candidate(g.normalize_call_key(target)) {
+		return ret_source_id
+	}
+	return g.fn_ret_type_text_for_candidate(g.cname(target))
+}
+
+fn (g &FlatGen) fn_ret_type_text_for_candidate(candidate string) ?u32 {
+	if candidate.len == 0 {
+		return none
+	}
+	if ret_source_id := g.tc.fn_ret_type_texts.type_id(candidate) {
+		return ret_source_id
+	}
+	if !candidate.contains('.') {
+		if ret_source_id := g.tc.fn_ret_type_texts.type_id('main.${candidate}') {
+			return ret_source_id
 		}
 	}
 	return none
