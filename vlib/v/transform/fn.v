@@ -18281,10 +18281,19 @@ fn (t &Transformer) generic_call_declared_return_type(id NodeId, node Node) ?u32
 	return t.normalize_type_in_module(resolved, decl_module)
 }
 
+// current_fn_may_have_receiver_type_args reports whether the receiver of the current
+// function can have type arguments: they are either spelled in the function's name,
+// of which the receiver is a part (`Box[int].get`), or recorded for a specialization.
+fn (t &Transformer) current_fn_may_have_receiver_type_args() bool {
+	if t.cur_fn_name.contains_u8(`[`) || t.generic_specialization_args.len != 0 { return true }
+	return !isnil(t.generic_specialization_args_parent) && t.generic_specialization_args_parent.len != 0
+}
+
 fn (t &Transformer) current_generic_receiver_call_return_type(node Node) ?u32 {
 	if node.children_count == 0 { return none }
 	callee := t.first_child_node(node)
 	if !is_selector(callee) { return none }
+	if !t.current_fn_may_have_receiver_type_args() { return none }
 	current_receiver := t.current_fn_receiver_type()
 	current_syntax := source_type_syntax(current_receiver)
 	current_args := if current_syntax.generic_app_valid() {
