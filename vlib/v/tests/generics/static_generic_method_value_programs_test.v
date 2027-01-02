@@ -18,9 +18,8 @@ pub fn inside() string {
 }
 "
 
-// run_program writes `files`, sources by their path in the program, and returns the
-// output of the program.
-fn run_program(name string, files map[string]string) string {
+// exec_program writes `files`, sources by their path in the program, and runs them.
+fn exec_program(name string, files map[string]string) os.Result {
 	root := os.join_path(os.vtmp_dir(), 'static_generic_method_value_${os.getpid()}_${name}')
 	for path, source in files {
 		file := os.join_path(root, path)
@@ -30,7 +29,12 @@ fn run_program(name string, files map[string]string) string {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	res := os.exec([@VEXE, 'run', root])
+	return os.exec([@VEXE, 'run', root])
+}
+
+// run_program returns the output of the program of `files`.
+fn run_program(name string, files map[string]string) string {
+	res := exec_program(name, files)
 	assert res.exit_code == 0, '${name}: ${res.output}'
 	return res.output.trim_space().replace('\r\n', '\n')
 }
@@ -313,4 +317,136 @@ pub fn Sum.kind[A]() string {
 }
 "
 	}) == 'row u16\ncol u64\nbox int\nshape int\nsum int'
+}
+
+const main_row_module = "
+struct Row {}
+
+fn Row.kind[A]() string {
+	return 'main ' + A.name
+}
+
+fn Row.plain() string {
+	return 'main'
+}
+"
+
+const oth_module = "module oth
+
+pub struct Row {}
+
+pub fn Row.kind[A]() string {
+	return 'oth ' + A.name
+}
+
+pub fn Row.plain() string {
+	return 'oth'
+}
+"
+
+fn test_static_methods_of_a_type_that_a_module_imports_by_name_are_not_those_of_main() {
+	assert run_program('import_in_module_and_main', {
+		'main.v':    '
+import sub
+' + main_row_module + '
+fn main() {
+	_ := Row{}
+	println(sub.value())
+}
+'
+		'oth/oth.v': oth_module
+		'sub/sub.v': 'module sub
+
+import oth { Row }
+
+pub fn value() string {
+	f := Row.kind[int]
+	return f()
+}
+'
+	}) == 'oth int'
+	assert run_program('uses_in_module_and_main', {
+		'main.v':    '
+import sub
+' + main_row_module + '
+fn main() {
+	println(Row.kind[int]() + Row.plain())
+	println(sub.values())
+	println(sub.calls())
+}
+'
+		'oth/oth.v': oth_module
+		'sub/sub.v': "module sub
+
+import oth { Row }
+
+const in_const = Row.kind[u8]
+
+struct Conf {
+	f fn () string = Row.kind[u16]
+}
+
+fn call(f fn () string) string {
+	return f()
+}
+
+pub fn values() string {
+	f := Row.plain
+	return [in_const(), Conf{}.f(), call(Row.kind[u32]), f()].join(', ')
+}
+
+pub fn calls() string {
+	return Row.kind[int]() + ', ' + Row.plain()
+}
+"
+	}) == 'main intmain\noth u8, oth u16, oth u32, oth\noth int, oth'
+}
+
+fn test_static_methods_of_a_type_that_a_file_of_main_imports_by_name() {
+	assert run_program('import_in_file_of_main', {
+		'main.v':    'module main
+' + main_row_module + '
+fn main() {
+	f := Row.kind[int]
+	println(f())
+	println(other())
+}
+'
+		'other.v':   "module main
+
+import oth { Row }
+
+fn other() string {
+	f := Row.kind[int]
+	g := Row.plain
+	return [f(), g(), Row.kind[u8](), Row.plain()].join(', ')
+}
+"
+		'oth/oth.v': oth_module
+	}) == 'main int\noth int, oth, oth u8, oth'
+}
+
+fn test_static_method_that_the_type_of_a_module_lacks_is_not_the_one_of_main() {
+	files := {
+		'main.v':    '
+import sub
+' + main_row_module + '
+fn main() {
+	_ := Row{}
+	println(sub.value())
+}
+'
+		'sub/sub.v': 'module sub
+
+pub struct Row {}
+
+pub fn value() string {
+	f := Row.kind[int]
+	return f()
+}
+'
+	}
+	res := exec_program('missing_in_module', files)
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('sub.v:6:'), res.output
 }
