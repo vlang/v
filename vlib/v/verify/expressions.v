@@ -339,7 +339,7 @@ fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, use
 				&& right.typ.is_float() && left.typ != right.typ {
 				return g.float_binary(node, node.op, left, right, storage, use, mut state)
 			}
-			result := g.binary(node, node.op, left, right, mut state)!
+			result := g.midpoint(node, g.binary(node, node.op, left, right, mut state)!, mut state)
 			// Keep the operands after resolving evaluation order. A loop must
 			// not evaluate them a second time to recover the byte boundary.
 			if id == g.loop_join.source && left.typ == .text && right.typ == .text
