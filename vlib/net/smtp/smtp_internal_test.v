@@ -594,6 +594,14 @@ fn test_attachment_clean_values_preserve_headers_and_payload() {
 	assert data.ends_with('AAH/')
 }
 
+fn test_attachment_non_ascii_filename_is_encoded() {
+	data := Attachment{
+		filename: "\u00dcbersicht f\u00fcr 'M\u00e4rz'+1.pdf"
+	}.to_string()
+	assert data.contains("Content-Disposition: attachment; filename*=UTF-8''%C3%9Cbersicht%20f%C3%BCr%20%27M%C3%A4rz%27%2B1.pdf\r\n")
+	assert data.bytes().all(it < 128)
+}
+
 // smtp_recv_send serves a full send() round: EHLO, MAIL FROM, one or more
 // RCPT TO, DATA + message body, then the final 250. All received `RCPT TO:`
 // lines are forwarded back via the result channel, joined by '\n'.
