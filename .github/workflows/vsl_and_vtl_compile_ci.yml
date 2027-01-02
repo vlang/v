@@ -93,16 +93,6 @@ jobs:
             [ -e "$file" ] || continue
             mv "$file" "${file%.v}_not_ci.v"
           done
-      - name: Skip the CUDA benchmark on CPU runners
-        if: matrix.backend == 'pure'
-        run: |
-          # vlang/vsl d9d34b52 added this example. It imports vsl.cuda without `-d cuda`
-          # too, which links the CUDA libraries, and the runners do not have them.
-          file="$HOME/.vmodules/vsl/cuda/examples/layernorm_bench.v"
-          if [ -f "$file" ] && grep -Fxq 'import vsl.cuda' "$file"; then
-            echo "Skipping $file"
-            mv "$file" "${file%.v}_not_ci.v"
-          fi
       - name: Test with Pure V Backend
         if: matrix.backend == 'pure'
         run: ~/.vmodules/vsl/bin/test --skip-examples
@@ -232,10 +222,6 @@ jobs:
           v retry -- git -C "$vsl_dir" fetch --depth=1 origin "$VSL_CI_REVISION:refs/remotes/origin/ci-pinned"
           git -C "$vsl_dir" checkout --detach "$VSL_CI_REVISION"
           v retry -- git -C "$vsl_dir" submodule update --init --recursive --depth=1
-      - name: Adapt VTL to the unsafe PRNG release method
-        run: |
-          sed -i.bak 's/^\([[:space:]]*\)generator\.rng\.free()$/\1unsafe { generator.rng.free() }/' "$HOME/.vmodules/vtl/rand.v"
-          sed -i.bak 's/^\([[:space:]]*\)reference\.free()$/\1unsafe { reference.free() }/' "$HOME/.vmodules/vtl/rand_generator_state_test.v"
       - name: Skip optional Vulkan examples on macOS
         if: runner.os == 'macOS'
         run: |
