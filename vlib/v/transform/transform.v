@@ -23151,6 +23151,12 @@ fn (t &Transformer) local_binding_flags_before(name string, before NodeId) ?Loca
 		cursor = parent_id
 	}
 	if !found_fn_scope { return none }
+	return t.local_binding_flags_on_path(name, path)
+}
+
+// local_binding_flags_on_path returns the innermost binding of `name` that is visible at
+// path[0]. `path` lists the use and its ancestors, out to the enclosing function.
+fn (t &Transformer) local_binding_flags_on_path(name string, path []int) ?LocalBindingFlags {
 	mut found := false
 	mut is_shared := false
 	mut is_mut := false
@@ -23188,8 +23194,12 @@ fn (t &Transformer) local_binding_flags_before(name string, before NodeId) ?Loca
 				decl_id = child_id
 				is_shared = has_shape(transform_trimmed_type_id(child.typ), .shared_type)
 				is_mut = child.is_mut
-			} else if parent.kind == .for_in_stmt && inside_for_in_body && i < 2
-				&& child.kind == .ident && child.value_text() == name {
+			} else if child.kind == .ident && child.value_text() == name
+				&& ((parent.kind == .for_in_stmt && inside_for_in_body && i < 2)
+					|| parent.kind == .lambda_expr
+					|| (parent.kind == .select_branch && parent.value_text() == 'recv' && i == 0)) {
+				// A loop variable, a lambda parameter, or the value that a `select` branch
+				// receives.
 				found = true
 				decl_id = child_id
 				is_shared = false
@@ -26395,6 +26405,15 @@ fn (mut t Transformer) transform_index_expr(id NodeId, node Node) NodeId {
 			if method in t.tc.fn_generic_params {
 				return id
 			}
+		} else if t.validating_generic_spec && t.fn_body_locals_in_scope {
+			// The type of a lambda parameter is not known before the clone is lowered.
+			if !t.index_selects_from_module(id) {
+				if _ := t.bind_explicit_generic_method_value(id, node, t.cur_module,
+					t.cached_generic_fn_decls())
+				{
+					return t.transform_expr(id)
+				}
+			}
 		}
 	}
 	if !isnil(t.tc) && t.tc.autofree_mode {
@@ -27719,6 +27738,15 @@ fn (mut t Transformer) transform_selector_expr(id NodeId, node Node) NodeId {
 		payload:        selector_metadata.payload
 	})
 	t.copy_cloned_resolution(id, result)
+	if is_method_value {
+		// A clone resolves the calls of a generic method anew, and is not given them. The
+		// instance that `h.first[int]` names stays the same for this rewritten selector.
+		if name := t.tc.resolved_call_name(id) {
+			if name.contains('[') {
+				t.set_generated_resolved_call(result, name)
+			}
+		}
+	}
 	return result
 }
 

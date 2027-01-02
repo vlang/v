@@ -9027,6 +9027,13 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 	// call, `h.first[int]`, as `first[int]` names a function.
 	if generic_base_node.kind == .selector && !tc.ident_is_call_callee_or_generic_base(id) {
 		if method_type := tc.check_generic_method_value(id, node) {
+			// The method is bound to this value, so the value is used here. Its
+			// recorded type also tells the transform that an identifier is a value
+			// and not a module of that name. The method lookup checks a call itself.
+			receiver_id := tc.a.child(generic_base_node, 0)
+			if tc.a.node(receiver_id).kind != .call {
+				tc.check_storage_path_base_node(receiver_id)
+			}
 			tc.register_synth_type(id, method_type)
 			return
 		}
