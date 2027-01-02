@@ -5634,7 +5634,12 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 				}
 			}
 		}
-		callee_expr_id := tc.unwrap_paren_expr_id(callee_id)
+		// Only a parenthesized callee has another expression inside.
+		callee_expr_id := if callee.kind == .paren {
+			tc.unwrap_paren_expr_id(callee_id)
+		} else {
+			callee_id
+		}
 		if tc.a.node(callee_expr_id).kind in [.fn_literal, .lambda_expr] {
 			tc.check_node(callee_expr_id)
 		}
@@ -6276,6 +6281,9 @@ fn (tc &TypeChecker) magic_call_diagnostic_pos(node flat.Node) token.Pos {
 }
 
 fn (mut tc TypeChecker) check_js_call_on_non_js_backend(id flat.NodeId, node flat.Node) bool {
+	if tc.node_source_lacks_js_prefix(id) {
+		return false
+	}
 	source := tc.source_text_for_node(id)
 	if !source.starts_with('JS.') && !source.starts_with('TS.') {
 		return false
@@ -6297,6 +6305,26 @@ fn (mut tc TypeChecker) check_js_call_on_non_js_backend(id flat.NodeId, node fla
 		tc.fn_ret_types[short_name] or { builtin_void_type }
 	})
 	return true
+}
+
+// node_source_lacks_js_prefix reports that source_text_for_node(id) starts
+// with neither `JS.` nor `TS.`, which it reads from the first three bytes of
+// the node's span: none of them is trimmed as white space at its end. It
+// answers false for a node whose text is not a span of the checked source.
+@[direct_array_access]
+fn (tc &TypeChecker) node_source_lacks_js_prefix(id flat.NodeId) bool {
+	node := tc.checked_node(id) or { return false }
+	source := tc.checked_body_source_text(node.pos.id) or { return false }
+	mut start := int_max(0, int_min(node.pos.offset, source.len))
+	end := int_max(start, int_min(node.pos.end, source.len))
+	if end <= start {
+		return false
+	}
+	for start < end && (source[start] == ` ` || (source[start] >= `\t` && source[start] <= `\r`)) {
+		start++
+	}
+	return end - start < 3 || source[start + 1] != `S` || source[start + 2] != `.`
+		|| (source[start] != `J` && source[start] != `T`)
 }
 
 fn (mut tc TypeChecker) check_call_privacy(id flat.NodeId, node flat.Node, info CallInfo) bool {
@@ -15476,7 +15504,10 @@ fn generic_callback_array_return_mismatch(actual FnType, expected FnType) bool {
 fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, info0 CallInfo) {
 	info := tc.builtin_copy_call_info(id, node, tc.call_info_with_inferred_receiver(node,
 		tc.specialized_plain_generic_call_info(node, info0)), true)
-	if node.children_count == 0 || tc.check_builtin_map_call_args(id, node, info) {
+	// A named callee that is a builtin map or array method starts with `map.`
+	// or `array.` (see builtin_collection_callee): the first byte excludes the rest.
+	if node.children_count == 0 || ((info.name.len == 0 || info.name[0] == `m`)
+		&& tc.check_builtin_map_call_args(id, node, info)) {
 		return
 	}
 	if is_map_keys_values_call_name(info.name) {
@@ -15507,7 +15538,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		}
 		return
 	}
-	if tc.check_builtin_array_call_args(id, node, info) {
+	if (info.name.len == 0 || info.name[0] == `a`) && tc.check_builtin_array_call_args(id, node, info) {
 		return
 	}
 	// Trailing `key: value` args collapse into one ordinary or `@[params]` struct argument.
@@ -15765,8 +15796,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		if call_param_is_shared(info, 0) && !tc.expr_is_shared_arg(recv_id) && tc.should_diagnose(id) {
 			tc.record_error_at(.call_arg_mismatch, 'cannot use shared method `${fn_node.value}` as `${tc.source_text_for_node(recv_id)}` is not a shared var', recv_id, tc.a.node(recv_id).pos)
 		}
-		if tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id)
-			&& mutating_receiver
+		if mutating_receiver && tc.unsafe_depth == 0
+			&& !tc.expr_is_inside_unsafe_block(id)
 			&& (builtin_map_mutating_receiver
 				|| tc.mut_receiver_call_requires_mutable_lvalue(recv_id))
 			&& !checker_is_raw_collection_method_name(info.name, 'array.')
