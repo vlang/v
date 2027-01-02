@@ -2581,7 +2581,12 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 			payload:        flat.node_payload_with_constraint_ids(generic_params, named_constraints(generic_constraints))
 			children_start: start
 			children_count: flat.child_count(param_ids.len)
-			flags:          flat.node_flags(false, is_static_type_method)
+			flags:          flat.node_flags(false, is_static_type_method) | if !is_v_header_decl
+				&& interop_prefix == 'C' {
+				flat.node_flag_explicit_c_fn
+			} else {
+				u8(0)
+			}
 			// Function nodes do not otherwise use is_mut. On a .vh declaration it
 			// records that the body lives in a cached object and must not be emitted;
 			// on a C declaration it preserves the parser's implicit unsafe/trusted state.

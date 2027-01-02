@@ -1,0 +1,48 @@
+vlib/v/checker/tests/c_fn_call_without_c_prefix_err.vv:4:7: error: undefined variable: `strlen`
+    2 | 
+    3 | fn fn_val_builtin() {
+    4 |     f := strlen
+      |          ~~~~~~
+    5 |     _ = f
+    6 | }
+vlib/v/checker/tests/c_fn_call_without_c_prefix_err.vv:9:7: error: undefined variable: `labs`
+    7 | 
+    8 | fn fn_val_user() {
+    9 |     f := labs
+      |          ~~~~
+   10 |     _ = f
+   11 | }
+vlib/v/checker/tests/c_fn_call_without_c_prefix_err.vv:16:10: error: unknown function: strlen
+   14 |     fn_val_builtin()
+   15 |     fn_val_user()
+   16 |     println(strlen(c'abc'))
+      |             ~~~~~~~~~~~~~~
+   17 |     printf(c'hi\n')
+   18 |     println(memcmp(c'a', c'b', 1))
+vlib/v/checker/tests/c_fn_call_without_c_prefix_err.vv:17:2: error: unknown function: printf
+   15 |     fn_val_user()
+   16 |     println(strlen(c'abc'))
+   17 |     printf(c'hi\n')
+      |     ~~~~~~~~~~~~~~~
+   18 |     println(memcmp(c'a', c'b', 1))
+   19 |     println(getenv(c'HOME'))
+vlib/v/checker/tests/c_fn_call_without_c_prefix_err.vv:18:10: error: unknown function: memcmp
+   16 |     println(strlen(c'abc'))
+   17 |     printf(c'hi\n')
+   18 |     println(memcmp(c'a', c'b', 1))
+      |             ~~~~~~~~~~~~~~~~~~~~~
+   19 |     println(getenv(c'HOME'))
+   20 |     println(labs(-1))
+vlib/v/checker/tests/c_fn_call_without_c_prefix_err.vv:19:10: error: unknown function: getenv
+   17 |     printf(c'hi\n')
+   18 |     println(memcmp(c'a', c'b', 1))
+   19 |     println(getenv(c'HOME'))
+      |             ~~~~~~~~~~~~~~~
+   20 |     println(labs(-1))
+   21 | }
+vlib/v/checker/tests/c_fn_call_without_c_prefix_err.vv:20:10: error: unknown function: labs
+   18 |     println(memcmp(c'a', c'b', 1))
+   19 |     println(getenv(c'HOME'))
+   20 |     println(labs(-1))
+      |             ~~~~~~~~
+   21 | }
