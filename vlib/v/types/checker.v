@@ -17830,10 +17830,18 @@ fn (tc &TypeChecker) bare_generic_decl_type_name_id(type_id u32) ?u32 {
 		return none
 	}
 	if syntax.application_valid() || !syntax.named_type() { return none }
+	qualified_id := tc.qualify_type_name(clean_id)
+	// Only a name with type parameters is returned below. Nearly every queried
+	// name has none: settle it before the scope and module lookups.
+	if clean_id !in tc.struct_generic_params && qualified_id !in tc.struct_generic_params
+		&& clean_id !in tc.sum_generic_params && qualified_id !in tc.sum_generic_params
+		&& clean_id !in tc.type_alias_generic_params && qualified_id !in tc.type_alias_generic_params
+		&& clean_id !in tc.interface_generic_params && qualified_id !in tc.interface_generic_params {
+		return none
+	}
 	if tc.current_scope_type_key(syntax.unqualified()) in tc.concrete_type_scope_keys {
 		return none
 	}
-	qualified_id := tc.qualify_type_name(clean_id)
 	if qualified_id != clean_id && tc.type_name_known_in_current_module(clean_id)
 		&& qualified_id !in tc.struct_generic_params && qualified_id !in tc.sum_generic_params && qualified_id !in tc.type_alias_generic_params && qualified_id !in tc.interface_generic_params {
 		return none
