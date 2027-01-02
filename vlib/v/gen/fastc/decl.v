@@ -1145,7 +1145,7 @@ fn (mut g Parser) parse_one_global_declaration(attributes FastcDeclarationAttrib
 		} else {
 			out.writeln('${storage}${qualifier}${fastc_output_c_type(flat.source_type_name(typ))} ${c_name}${decoration};')
 		}
-		if !static_initializer && !flat.source_type_query(typ).has(.c_fixed_array_prefix)
+		if !static_initializer && !fastc_is_fixed_array_value_type(typ)
 			&& !(g.selfhost && key in ['g_main_argc', 'g_main_argv']) {
 			initializers.writeln('\t${c_name} = ${initializer};')
 		}
@@ -3747,6 +3747,10 @@ fn fastc_emit_struct_declaration(mut scan scanner.Scanner, is_union bool, attrib
 }
 
 fn fastc_fixed_array_field_declaration(field_type u32, field_name string) ?string {
+	if flat.source_type_query(field_type).has(.c_pointer_suffix) {
+		// A pointer to a fixed array (`&[4]int`) is a plain pointer value, not raw storage.
+		return none
+	}
 	mut element_type := field_type
 	mut dimensions := []string{}
 	for {
