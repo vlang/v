@@ -18,12 +18,15 @@ pub mut:
 }
 
 // TargetInfo describes one compiled artifact for one target format.
+// Either `artifact_path` (relative to `ProgramMetadata.base_dir`) or
+// in-memory `artifact_bytes` may supply the compiled shader binary.
 pub struct TargetInfo {
 pub mut:
-	format        string
-	profile       string
-	artifact_path string
-	artifact_hash string
+	format         string
+	profile        string
+	artifact_path  string
+	artifact_hash  string
+	artifact_bytes []u8 @[json: '-']
 }
 
 // ResourceInfo describes one shader resource binding as reported by reflection.

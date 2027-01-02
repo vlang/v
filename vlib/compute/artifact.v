@@ -30,11 +30,28 @@ pub fn artifact_path(base_dir string, target TargetInfo) !string {
 	return path
 }
 
-// verify_artifact checks the artifact of `target` under `base_dir` against
-// `target.artifact_hash`. An empty hash means the hash was not provided, so
-// only the artifact's presence is checked. A provided hash must be exactly 64
-// lowercase hexadecimal characters and match the file's SHA-256.
+// verify_artifact checks the artifact of `target` under `base_dir` (or
+// `target.artifact_bytes` when provided in memory) against `target.artifact_hash`.
+// An empty hash means the hash was not provided, so only the artifact's presence
+// is checked. A provided hash must be exactly 64 lowercase hexadecimal characters
+// and match the artifact's SHA-256.
 pub fn verify_artifact(base_dir string, target TargetInfo) ! {
+	if target.artifact_bytes.len > 0 {
+		if target.artifact_hash == '' {
+			return
+		}
+		expected := target.artifact_hash
+		if expected.len != 64 || !is_lowercase_hex(expected) {
+			return error('compute artifact: target ${target.format} artifact hash is not 64 ' +
+				'lowercase hex characters: ${expected}')
+		}
+		actual := sha256.sum(target.artifact_bytes).hex()
+		if actual != expected {
+			return error('compute artifact: target ${target.format} hash mismatch for in-memory artifact: ' +
+				'expected ${expected}, got ${actual}')
+		}
+		return
+	}
 	path := artifact_path(base_dir, target)!
 	if target.artifact_hash == '' {
 		return
@@ -48,6 +65,15 @@ pub fn verify_artifact(base_dir string, target TargetInfo) ! {
 	if actual != expected {
 		return error('compute artifact: target ${target.format} hash mismatch for ${path}: ' +
 			'expected ${expected}, got ${actual}')
+	}
+}
+
+// verify_program validates `metadata` and verifies every target artifact
+// (either in-memory via `artifact_bytes` or on disk relative to `base_dir`).
+pub fn verify_program(metadata ProgramMetadata) ! {
+	metadata.validate()!
+	for target in metadata.targets {
+		verify_artifact(metadata.base_dir, target)!
 	}
 }
 

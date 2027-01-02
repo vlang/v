@@ -977,23 +977,34 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 	entry_info := program.metadata.entry_point(entry) or {
 		return error('compute.vulkan: program ${program_id} has no entry point ${entry}')
 	}
-	if program.metadata.base_dir == '' {
-		return error('compute.vulkan: program metadata has no base directory; load it with ' +
-			'compute.read_metadata')
-	}
 	target := program.metadata.target('spirv') or {
 		return error('compute.vulkan: program ${program_id} has no spirv target')
 	}
-	path := os.join_path(program.metadata.base_dir, target.artifact_path)
-	source := os.read_file(path) or {
-		return error('compute.vulkan: cannot read SPIR-V artifact ${path}: ${err.msg()}')
-	}
-	if source.len % 4 != 0 {
-		return error('compute.vulkan: SPIR-V artifact ${path} is not a multiple of 4 bytes')
-	}
-	mut code := []u32{len: source.len / 4}
-	unsafe {
-		vmemcpy(code.data, source.str, source.len)
+	mut code := []u32{}
+	if target.artifact_bytes.len > 0 {
+		if target.artifact_bytes.len % 4 != 0 {
+			return error('compute.vulkan: in-memory SPIR-V artifact is not a multiple of 4 bytes')
+		}
+		code = []u32{len: target.artifact_bytes.len / 4}
+		unsafe {
+			vmemcpy(code.data, target.artifact_bytes.data, target.artifact_bytes.len)
+		}
+	} else {
+		if program.metadata.base_dir == '' {
+			return error('compute.vulkan: program metadata has no base directory; load it with ' +
+				'compute.read_metadata or supply TargetInfo.artifact_bytes')
+		}
+		path := os.join_path(program.metadata.base_dir, target.artifact_path)
+		source := os.read_file(path) or {
+			return error('compute.vulkan: cannot read SPIR-V artifact ${path}: ${err.msg()}')
+		}
+		if source.len % 4 != 0 {
+			return error('compute.vulkan: SPIR-V artifact ${path} is not a multiple of 4 bytes')
+		}
+		code = []u32{len: source.len / 4}
+		unsafe {
+			vmemcpy(code.data, source.str, source.len)
+		}
 	}
 	mut group_count := 1
 	for resource in entry_info.resources {

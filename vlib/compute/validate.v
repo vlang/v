@@ -23,16 +23,18 @@ pub fn (m ProgramMetadata) validate() ! {
 		if t.format == '' {
 			return error('compute metadata: target format is empty')
 		}
-		if t.artifact_path == '' {
+		if t.artifact_path == '' && t.artifact_bytes.len == 0 {
 			return error('compute metadata: target ${t.format} has no artifact path')
 		}
-		if os.is_abs_path(t.artifact_path) {
-			return error('compute metadata: target ${t.format} artifact path must be relative')
-		}
-		for part in t.artifact_path.replace('\\', '/').split('/') {
-			if part == '..' {
-				return error('compute metadata: target ${t.format} artifact path must not ' +
-					'contain ..')
+		if t.artifact_path != '' {
+			if os.is_abs_path(t.artifact_path) {
+				return error('compute metadata: target ${t.format} artifact path must be relative')
+			}
+			for part in t.artifact_path.replace('\\', '/').split('/') {
+				if part == '..' {
+					return error('compute metadata: target ${t.format} artifact path must not ' +
+						'contain ..')
+				}
 			}
 		}
 		if t.format in formats {

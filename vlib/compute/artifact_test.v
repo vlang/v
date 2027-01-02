@@ -153,3 +153,56 @@ fn test_verify_artifact_accepts_matching_hash() ! {
 		artifact_hash: sha256.hexhash(data)
 	})!
 }
+
+fn test_verify_in_memory_artifact_and_program() ! {
+	bytes := [u8(0x03), 0x02, 0x23, 0x07, 0x00, 0x00, 0x01, 0x00]
+	hash := sha256.sum(bytes).hex()
+
+	// Valid in-memory artifact without hash or with matching hash.
+	verify_artifact('', TargetInfo{
+		format:         'spirv'
+		artifact_bytes: bytes
+	})!
+	verify_artifact('', TargetInfo{
+		format:         'spirv'
+		artifact_hash:  hash
+		artifact_bytes: bytes
+	})!
+
+	// Mismatched hash is rejected.
+	wrong := sha256.hexhash('different')
+	if _ := verify_artifact('', TargetInfo{
+		format:         'spirv'
+		artifact_hash:  wrong
+		artifact_bytes: bytes
+	})
+	{
+		assert false, 'verify_artifact accepted wrong hash for in-memory bytes'
+	} else {
+		assert err.msg().contains('hash mismatch')
+	}
+
+	// Full in-memory program verifies without any files on disk.
+	meta := ProgramMetadata{
+		schema_version: metadata_schema_version
+		source:         SourceInfo{
+			language: 'slang'
+			compiler: 'slangc'
+		}
+		targets:        [
+			TargetInfo{
+				format:         'spirv'
+				artifact_hash:  hash
+				artifact_bytes: bytes
+			},
+		]
+		entry_points:   [
+			EntryPointInfo{
+				name:  'main'
+				stage: 'compute'
+			},
+		]
+	}
+	verify_program(meta)!
+	assert !meta.encode().contains('artifact_bytes')
+}
