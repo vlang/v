@@ -1,7 +1,6 @@
 module main
 
 import os
-import v.help
 import v.vmod
 
 struct LinkedProject {
@@ -11,9 +10,6 @@ struct LinkedProject {
 }
 
 fn vpm_link(query []string) {
-	if settings.is_help {
-		help.print_and_exit('link')
-	}
 	ensure_no_local_flag_for_project_command('link')
 	ensure_no_query_for_project_command('link', query)
 	ensure_vmodules_dir_exist()
@@ -53,9 +49,6 @@ fn vpm_link(query []string) {
 }
 
 fn vpm_unlink(query []string) {
-	if settings.is_help {
-		help.print_and_exit('unlink')
-	}
 	ensure_no_local_flag_for_project_command('unlink')
 	ensure_no_query_for_project_command('unlink', query)
 

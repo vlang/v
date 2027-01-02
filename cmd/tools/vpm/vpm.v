@@ -42,20 +42,20 @@ fn main() {
 	if vpm_command == '' {
 		help.print_and_exit('vpm', exit_code: 5)
 	}
+	if settings.is_help {
+		help.print_and_exit(if vpm_command == 'help' { 'vpm' } else { vpm_command })
+	}
 	mut query := parse_query_args(args, vpm_command)
 	vpm_log(@FILE_LINE, @FN, 'query: ${query}')
 	if is_registry_command(args) {
 		vpm_registry(query)
 		return
 	}
-	// Help and memory reports can run without a writable module store.
-	if !settings.is_help && vpm_command != 'memory' {
+	// Memory reports can run without a writable module store.
+	if vpm_command != 'memory' {
 		ensure_vmodules_dir_exist()
 	}
 	match vpm_command {
-		'help' {
-			help.print_and_exit('vpm')
-		}
 		'search' {
 			vpm_search(query)
 		}
@@ -198,9 +198,6 @@ fn vpm_list() {
 }
 
 fn vpm_remove(query []string) {
-	if settings.is_help {
-		help.print_and_exit('remove')
-	}
 	if query.len == 0 {
 		vpm_error('specify at least one module name for removal.')
 		exit(2)
