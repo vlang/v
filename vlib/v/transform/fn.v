@@ -10552,7 +10552,7 @@ fn (mut t Transformer) make_compiler_default_sum_clone_value(source NodeId, sum_
 		mut body := t.take_pending_since(pending_start)
 		wrapped := t.make_sum_literal(resolved_sum_source_id, qvariant_id, cloned_payload)
 		body << t.make_assign_without_ownership_drop(t.make_ident(out_name), wrapped)
-		if t.tc.autofree_enabled() {
+		if t.tc.autofree_mode {
 			variant_type := types.unalias_type(t.tc.parse_type(qvariant_id))
 			if variant_type is types.Pointer
 				&& t.compiler_default_clone_can_copy_pointee(variant_type.base_type) {
@@ -11723,7 +11723,7 @@ fn (mut t Transformer) lower_owned_array_removal_call(node Node, base_id NodeId,
 	if t.cur_fn_value_semantics && method != 'free' { return none }
 	// A bulk append can transfer the elements while leaving the source
 	// readable. Only drop a local's elements if the checker excluded aliases.
-	if method == 'clear' && t.tc.autofree_enabled()
+	if method == 'clear' && t.tc.autofree_mode
 		&& (base_is_pointer || t.cur_fn_manualfree
 			|| !t.autofree_field_assign_drops_previous(base_id, base_id, t.tc.parse_type(elem_type_id))) {
 		return none
@@ -12532,7 +12532,7 @@ fn (mut t Transformer) lower_copied_channel_try_push(call_id NodeId, node Node, 
 	if node.children_count != 2 { return none }
 	value_id := t.child(node, 1)
 	kind := t.node_value(t.unwrap_parens(value_id)).kind
-	if (kind != .ident && !(kind in [.selector, .index] && t.tc.autofree_enabled()))
+	if (kind != .ident && !(kind in [.selector, .index] && t.tc.autofree_mode))
 		|| !t.borrowed_projection_clone_required(value_id, elem_type_id) {
 		return none
 	}
@@ -17948,7 +17948,7 @@ fn (mut t Transformer) lower_normalized_string_literal_compare(node Node) ?NodeI
 		return none
 	}
 	call := t.node_value(call_id)
-	if call.children_count != 1 || isnil(t.tc) || t.tc.autofree_enabled()
+	if call.children_count != 1 || isnil(t.tc) || t.tc.autofree_mode
 		|| t.node_type(lit_id) != flat.source_type_string {
 		return none
 	}

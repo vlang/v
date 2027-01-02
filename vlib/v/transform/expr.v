@@ -2085,7 +2085,7 @@ fn (mut t Transformer) transform_infix_optional_none_ops(_id NodeId, node Node) 
 // autofree_none_cmp_owns_operand reports whether the operand of a `none` comparison is a
 // call whose option result owns a payload that nothing else will release.
 fn (t &Transformer) autofree_none_cmp_owns_operand(opt_id flat.NodeId, opt_type u32) bool {
-	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree || t.cur_fn_value_semantics {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.cur_fn_value_semantics {
 		return false
 	}
 	call := t.unwrap_parens(opt_id)

@@ -21791,11 +21791,6 @@ fn attribute_name_is(raw string, name string) bool {
 	return end - start == name.len && string_bytes_equal_at(raw, start, name)
 }
 
-// autofree_enabled reports whether compatibility autofree lowering is active.
-pub fn (tc &TypeChecker) autofree_enabled() bool {
-	return tc.autofree_mode
-}
-
 // destructor_method_name returns the cleanup method name for owned values:
 // `free` under -autofree, `drop` otherwise. Every pass that roots or emits a
 // destructor uses this single spelling, so the two modes cannot drift apart.
