@@ -113,3 +113,91 @@ fn test_deleted_file_keeps_tests_in_and_importing_its_directory() {
 	selected := filter_changed_files_with(files, ['lib/removed.v'], cone)
 	assert selected == ['lib/local_test.v', 'consumer_test.v']
 }
+
+fn test_cone_cache_computes_each_cone_once() {
+	root := os.join_path(os.vtmp_dir(), 'vtest_cone_cache_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'lib'))!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	a_dep := os.join_path(root, 'lib', 'a.v')
+	b_dep := os.join_path(root, 'lib', 'b.v')
+	os.write_file(a_dep, 'module lib\n')!
+	os.write_file(b_dep, 'module lib\n')!
+	mut calls := map[string]int{}
+	cone := fn [mut calls, a_dep, b_dep] (file string) ![]string {
+		calls[file]++
+		return if file == 'a_test.v' { [a_dep] } else { [b_dep] }
+	}
+	mut cache := ConeCache{ cone_fn: cone }
+	selected := cache.filter_changed(['a_test.v', 'b_test.v'], [a_dep])
+	assert selected == ['a_test.v']
+	assert cache.cone_for('b_test.v')! == [b_dep]
+	assert cache.cone_for('a_test.v')! == [a_dep]
+	assert calls['a_test.v'] == 1 && calls['b_test.v'] == 1, calls.str()
+}
+
+fn test_cone_cache_remembers_a_failed_cone() {
+	// A compiler that is killed before it prints anything fails with an empty message.
+	for message in ['no cone', ''] {
+		mut calls := map[string]int{}
+		cone := fn [mut calls, message] (file string) ![]string {
+			calls[file]++
+			return error(message)
+		}
+		mut cache := ConeCache{ cone_fn: cone }
+		assert cache.filter_changed(['a_test.v'], ['lib/a.v']) == ['a_test.v']
+		// The second selection uses the remembered failure, and must keep the test too.
+		assert cache.filter_changed(['a_test.v'], ['lib/a.v']) == ['a_test.v']
+		mut failed := false
+		cache.cone_for('a_test.v') or {
+			assert err.msg() == message
+			failed = true
+		}
+		assert failed, 'a cached failed cone must not become a pass: `${message}`'
+		assert calls['a_test.v'] == 1, calls.str()
+	}
+}
+
+// `--changed` and `--cache` together must select affected tests and then reuse
+// their passing verdicts on the next run.
+fn test_changed_and_cache_select_and_reuse_verdicts() {
+	original := os.getwd()
+	root := os.join_path(os.vtmp_dir(), 'vtest_changed_cache_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(os.join_path(root, 'lib'))!
+	defer {
+		os.chdir(original) or {}
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'v.mod'), "name: 'probe'\nversion: '0.1.0'\n")!
+	os.write_file(os.join_path(root, 'lib', 'lib.v'),
+		'module lib\n\npub fn value() int { return 1 }\n')!
+	os.write_file(os.join_path(root, 'a_test.v'),
+		'import lib\n\nfn test_a() { assert lib.value() == 1 }\n')!
+	os.write_file(os.join_path(root, 'b_test.v'),
+		'import lib\n\nfn test_b() { assert lib.value() == 1 }\n')!
+	os.chdir(root)!
+	os.exec_opt(['git', 'init', '-q'])!
+	os.exec_opt(['git', 'config', 'core.autocrlf', 'false'])!
+	os.exec_opt(['git', 'add', '.'])!
+	os.exec_opt(['git', '-c', 'user.email=test@example.com', '-c', 'user.name=test', 'commit',
+		'-q', '-m', 'init'])!
+	os.write_file(os.join_path(root, 'lib', 'lib.v'),
+		'module lib\n\npub fn value() int { return 2 }\n')!
+	os.write_file(os.join_path(root, 'a_test.v'),
+		'import lib\n\nfn test_a() { assert lib.value() == 2 }\n')!
+	os.write_file(os.join_path(root, 'b_test.v'),
+		'import lib\n\nfn test_b() { assert lib.value() == 2 }\n')!
+	cache := os.join_path(root, 'verdicts')
+	// Isolate the child runner from the outer test session's filters and cache.
+	for name in ['VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_RUNNER', 'VTEST_RESUME_DIR', 'VTEST_LIST_UNITS',
+		'V3CACHE', 'VFLAGS'] {
+		os.unsetenv(name)
+	}
+	first := os.exec([@VEXE, '-silent', 'test', '--changed', '--cache=${cache}', '.'])
+	assert first.exit_code == 0 && first.output.contains('2 passed, 2 total'), first.output
+	second := os.exec([@VEXE, '-silent', 'test', '--changed', '--cache=${cache}', '.'])
+	assert second.exit_code == 0, second.output
+	assert second.output.contains('passed from cache'), second.output
+}

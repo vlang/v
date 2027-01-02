@@ -1846,10 +1846,11 @@ fn (t &Transformer) borrowed_read_clone_type(source_id NodeId, value NodeId, typ
 			transform_identity_builtin_ierror] {
 		return typ_id
 	}
-	source_type_id := t.node_type(source_id)
-	struct_type_id := t.trim_pointer_type(source_type_id)
+	// After `if err is MyError`, the value of `err` is a pointer to the checked type.
+	value_type_id := t.node_type(value)
+	struct_type_id := t.trim_pointer_type(value_type_id)
 	if types.unalias_type(t.tc.parse_type(struct_type_id)) is types.Struct
-		&& t.node_type(value) == source_type_id {
+		&& (value_type_id == t.node_type(source_id) || t.node_type(source_id) == typ_id) {
 		return struct_type_id
 	}
 	return typ_id
@@ -1860,8 +1861,13 @@ fn (t &Transformer) borrowed_read_clone_type(source_id NodeId, value NodeId, typ
 // instead of copying them.
 fn (mut t Transformer) make_borrowed_read_clone(source_id NodeId, value NodeId, typ_id u32) NodeId {
 	clone_type_id := t.borrowed_read_clone_type(source_id, value, typ_id)
+	source := if clone_type_id != typ_id && is_pointer_type(t.node_type(value)) {
+		t.make_deref(value, clone_type_id)
+	} else {
+		value
+	}
 	if clone_type_id != typ_id && !t.compiler_default_clone_type_needs_work(clone_type_id) {
-		return value
+		return source
 	}
 	// The type's own `clone()` can't copy its receiver by calling itself.
 	in_own_clone := t.cur_fn_name.ends_with('.clone') && !isnil(t.tc)
@@ -1871,7 +1877,7 @@ fn (mut t Transformer) make_borrowed_read_clone(source_id NodeId, value NodeId, 
 	cloned := if hit := t.map_lookup_hit(value) {
 		t.clone_map_lookup_hit(value, clone_type_id, hit, !in_own_clone)
 	} else {
-		t.make_compiler_default_borrowed_clone_value(value, clone_type_id, !in_own_clone)
+		t.make_compiler_default_borrowed_clone_value(source, clone_type_id, !in_own_clone)
 	}
 	t.clone_shares_literals = old_shares_literals
 	return cloned

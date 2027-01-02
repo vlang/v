@@ -34,17 +34,6 @@ fn http_fetch_handler(config http.FetchConfig) !http.Response {
 	}
 }
 
-fn http_method_to_string(m http.Method) string {
-	return match m {
-		.get { 'GET' }
-		.put { 'PUT' }
-		.post { 'POST' }
-		.delete { 'DELETE' }
-		.head { 'HEAD' }
-		else { 'GET' }
-	}
-}
-
 fn http_fetch_options(config http.FetchConfig) FetchOptions {
 	return FetchOptions{
 		method:       config.method

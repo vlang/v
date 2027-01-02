@@ -5683,15 +5683,34 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 		}
 	}
 	tl := if use_checker_tl { t.tc.top_level_idx } else { rebuilt_tl }
+	// Synthetic type declarations (an anonymous aggregate, or a function-local
+	// type) are emitted by the parser inside the subtree of the function that
+	// uses them. The checker lists them in top_level_idx so later passes find
+	// them, but they are not subtree boundaries: a parallel item's range must
+	// extend back past them to cover the whole function, otherwise an in-place
+	// rewrite of a node before the synthetic declaration falls outside the item
+	// range and is dropped at merge. The parallel escape scan excludes the same
+	// ids (see transform_parallel_notd_v3_no_parallel.v).
+	mut synthetic_ids := map[i32]bool{}
+	if use_checker_tl {
+		for id in t.tc.synthetic_top_level_type_ids {
+			synthetic_ids[id] = true
+		}
+	}
 	mut prev_tl_any := -1
 	mut const_ms := f64(0)
 	mut lit_ms := f64(0)
 	sc_profile := !isnil(t.tc) && t.tc.verbose
 	mut scsw := time.new_stopwatch()
 	for i in tl {
+		synthetic_entry := synthetic_ids[i]
+			|| (!use_checker_tl && t.a.nodes[i].kind == .struct_decl
+				&& transform_is_synthetic_type_decl_name(t.a.nodes[i].value_text()))
 		range_lo := prev_tl_any + 1
 		span_cost := i - prev_tl_any
-		prev_tl_any = i
+		if !synthetic_entry {
+			prev_tl_any = i
+		}
 		node := t.a.nodes[i]
 		kind_id := int(node.kind)
 		if kind_id == 77 {
@@ -25579,6 +25598,17 @@ fn (mut t Transformer) transform_if_expr(id NodeId, node Node) NodeId {
 fn transform_is_anonymous_struct_name(name_id u32) bool {
 	query := flat.source_type_query(unqualified_type(name_id))
 	return query.has(.anon_struct_prefix) || query.has(.anon_union_prefix)
+}
+
+// transform_is_synthetic_type_decl_name reports whether `name`, the spelling of a
+// struct_decl node, is a type the parser synthesized inside a function body rather
+// than a top-level declaration. The checker's index lists those declaration ids
+// separately (see synthetic_top_level_type_ids) for the fast path; this recognizes
+// the same names when no such index is available.
+fn transform_is_synthetic_type_decl_name(name string) bool {
+	short := short_name_view(name)
+	return short.starts_with('AnonStruct_') || short.starts_with('AnonUnion_')
+		|| short.contains('@local@')
 }
 
 // written_type_name resolves the bare names in the type `type_id` of the literal `id` through the

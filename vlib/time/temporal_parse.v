@@ -211,6 +211,7 @@ fn parse_iso_extended(s string) !ParsedExtended {
 		s: s
 	}
 	date := sc.read_date()!
+	iso_from_date(date)! // rejects dates that do not exist
 	mut tm := PlainTime{}
 	mut has_time := false
 	if sc.peek(`T`) || sc.peek(`t`) || sc.peek(` `) {

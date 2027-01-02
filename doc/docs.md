@@ -7924,7 +7924,8 @@ v test --cache-refresh dir/   # discard matching entries and run again
 ```
 
 The key includes the compiler path and version, flags, seed, test source,
-imported V sources and the V file names in their directories. Any missing input
+imported V sources, the V file names in their directories, and the timeout,
+batching and module cache settings of the run. Any missing input
 or invalid record causes the test to run again. A successful run saves a verdict
 only if the inputs still match and the test ran successfully. The runner bypasses
 the verdict cache when resuming a session with `VTEST_RESUME_DIR` or listing
@@ -13479,7 +13480,7 @@ function, for example:
 
 **Example of C function redeclaration**
 ```v oksyntax
-fn C.name_of_the_C_function(param1 int, const_param2 &char, param3 f32) f64
+fn C.name_of_the_C_function(param1 i32, const_param2 &char, param3 f32) f64
 ```
 ... and then later, you will be able to call the same way you would V function:
 ```v oksyntax

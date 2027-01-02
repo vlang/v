@@ -213,9 +213,13 @@ To skip tests that already passed, add `--cache` (or `--cache[=dir]` to pick a
 verdict directory). Only passing runs are stored; a failure always re-runs. The
 key holds the compiler path and `v version`, the flags with `VFLAGS`,
 `VTEST_ONLY_FN`, the seed, `VTEST_CACHE_SALT`, the V sources the test file
-compiles and the names of the `.v` files beside them. No other environment
-variable is part of it. Combine it with `--changed` to rebuild and re-run only
-what a change can reach:
+compiles and the names of the `.v` files beside them. It also holds how the test
+runs: the timeout (`-timeout`, `VTEST_TIMEOUT`, `VTEST_RUN_TIMEOUT`), the retry of
+timed out tests (`-retry-timeouts`, `VTEST_RETRY_TIMEOUT`), batching
+(`VTEST_NO_BATCH`, `VTEST_BATCH_SIZE`, `VTEST_MODULE_BATCH_SIZE`), `VTEST_NOCACHE`
+and `VTEST_NO_SHARED_V3`. The pass is still reused with `VTEST_NO_BATCH=0` or
+the default timeout spelled out. No other environment variable is part of the key. Combine it with
+`--changed` to rebuild and re-run only what a change can reach:
 
 ```bash
 v test --changed --cache dir/      # affected tests, skipping unchanged passes
@@ -224,9 +228,9 @@ v test -seed 42 dir/               # pin random inputs (VTEST_SEED is the fallba
 ```
 
 Change `VTEST_CACHE_SALT` whenever an input outside the V sources changes, such
-as a data file the test reads: the cached pass is reused otherwise. A compiler
-rebuilt from the same commit keeps its version, so use `--cache-refresh` after
-a rebuild.
+as a data file or an environment variable the test reads: the cached pass is
+reused otherwise. A compiler rebuilt from the same commit keeps its version, so
+use `--cache-refresh` after a rebuild.
 
 The test builds also share a V3 module cache in `VTMP`, so unchanged modules are
 compiled once per session.

@@ -66,14 +66,16 @@ pub fn (dt PlainDateTime) until(other PlainDateTime, largest DateUnit) !Calendar
 	}
 	start := if sign > 0 { dt } else { other }
 	end := if sign > 0 { other } else { dt }
-	mut date_diff := start.date.until(end.date, largest)!
+	mut end_date := end.date
 	mut time_diff := end.time.nanoseconds() - start.time.nanoseconds()
 	if time_diff < 0 {
-		date_diff = date_diff.subtract(CalendarDuration{
+		// The last day is not complete.
+		end_date = end_date.subtract(CalendarDuration{
 			days: 1
-		})
+		})!
 		time_diff += nanos_per_day
 	}
+	date_diff := start.date.until(end_date, largest)!
 	res := CalendarDuration{
 		years:       date_diff.years
 		months:      date_diff.months

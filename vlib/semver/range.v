@@ -4,6 +4,7 @@ module semver
 // `||` is matched without its surrounding spaces, because the grammar allows
 // either side of it to be empty; each set is trimmed where it is read.
 const comparator_sep = ' '
+const whitespace = ' \t\n\v\f\r'
 const comparator_set_sep = '||'
 const hyphen_range_sep = ' - '
 const x_range_symbols = 'Xx*'
@@ -103,21 +104,18 @@ fn parse_range(input string) !Range {
 fn parse_comparator_set(input string) !ComparatorSet {
 	// A hyphen range is three whitespace-separated operands (`1.2.3`, `-`, `2.3.4`),
 	// and `-` occurs nowhere else in the grammar, so the arm is one of those or it
-	// is not.
-	if input.contains(hyphen_range_sep) {
-		return expand_hyphen(input) or {
+	// is not. Any white space may surround the `-`, so the arm is split first.
+	operands := input.split_any(whitespace).filter(it.len > 0)
+	if '-' in operands {
+		return expand_hyphen(operands.join(comparator_sep)) or {
 			return &InvalidComparatorFormatError{
 				msg: 'Invalid comparator set "${input}"'
 			}
 		}
 	}
 
-	raw_comparators := input.split(comparator_sep)
 	mut comparators := []Comparator{}
-	for raw_comp in raw_comparators {
-		if raw_comp.len == 0 {
-			continue
-		}
+	for raw_comp in join_operators(operands) {
 		// Checked for every operand, not only for the ones that go on to be
 		// expanded: `>2.1.` reaches the plain comparator path, and without this it
 		// is answered instead of refused.
@@ -143,6 +141,29 @@ fn parse_comparator_set(input string) !ComparatorSet {
 		comparators << c
 	}
 	return ComparatorSet{comparators}
+}
+
+// join_operators joins an operator standing on its own with the operand after it,
+// so `>= 1.2.0` reads as `>=1.2.0`.
+fn join_operators(raw []string) []string {
+	mut comparators := []string{}
+	mut i := 0
+	for i < raw.len {
+		token := raw[i]
+		if is_standalone_operator(token) && i + 1 < raw.len
+			&& raw[i + 1][0] !in [`<`, `>`, `=`, `~`, `^`] {
+			comparators << token + raw[i + 1]
+			i += 2
+			continue
+		}
+		comparators << token
+		i++
+	}
+	return comparators
+}
+
+fn is_standalone_operator(token string) bool {
+	return token in ['>', '>=', '<', '<=', '=', '~', '^']
 }
 
 fn parse_comparator(input string) ?Comparator {
