@@ -902,6 +902,7 @@ mut:
 	pointer_alias_backward_goto_targets      map[string]bool
 	closure_forbidden_captures               map[string]bool
 	local_decl_rhs_by_name                   map[string][]LocalDeclRhs
+	binding_uses                             map[int]&FnBindingUses // by function node, see fn_binding_uses
 	// prealloc/arena scope epoch lint state
 	scope_alloc_locals               map[string]int // local name -> allocation epoch
 	scope_epoch_stack                []int          // open allocation epochs, innermost last
@@ -979,6 +980,7 @@ fn (mut ctx FunctionCheckContext) reset_for_sibling_check() {
 	ctx.pointer_alias_backward_goto_targets.clear()
 	ctx.closure_forbidden_captures.clear()
 	ctx.local_decl_rhs_by_name.clear()
+	ctx.binding_uses.clear()
 	ctx.scope_alloc_locals.clear()
 	ctx.scope_epoch_stack = []int{}
 	ctx.scope_retired_epochs = []int{}
@@ -1044,6 +1046,7 @@ fn clone_function_check_context(src FunctionCheckContext) FunctionCheckContext {
 		pointer_alias_backward_goto_targets:      src.pointer_alias_backward_goto_targets.clone()
 		closure_forbidden_captures:               src.closure_forbidden_captures.clone()
 		local_decl_rhs_by_name:                   src.local_decl_rhs_by_name.clone()
+		binding_uses:                             src.binding_uses.clone()
 		scope_alloc_locals:                       src.scope_alloc_locals.clone()
 		scope_epoch_stack:                        src.scope_epoch_stack.clone()
 		scope_retired_epochs:                     src.scope_retired_epochs.clone()
