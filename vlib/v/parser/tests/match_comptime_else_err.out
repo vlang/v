@@ -1,0 +1,35 @@
+vlib/v/parser/tests/match_comptime_else_err.vv:4:3: error: `$else` can only be used in a comptime `$match`, use `else` instead
+    2 |     match @OS {
+    3 |         'nope' { println('nope') }
+    4 |         $else { println('other') }
+      |         ~~~~~
+    5 |     }
+    6 |     match @OS {
+vlib/v/parser/tests/match_comptime_else_err.vv:8:3: error: `$else` can only be used in a comptime `$match`, use `else` instead
+    6 |     match @OS {
+    7 |         'nope' { println('nope') }
+    8 |         $else {
+      |         ~~~~~
+    9 |             println('other')
+   10 |         }
+vlib/v/parser/tests/match_comptime_else_err.vv:15:3: error: `$else` can only be used in a comptime `$match`, use `else` instead
+   13 |     n := match s {
+   14 |         'a' { 1 }
+   15 |         $else { 2 }
+      |         ~~~~~
+   16 |     }
+   17 |     m := match s {
+vlib/v/parser/tests/match_comptime_else_err.vv:19:3: error: `$else` can only be used in a comptime `$match`, use `else` instead
+   17 |     m := match s {
+   18 |         'a' { 1 }
+   19 |         $else {
+      |         ~~~~~
+   20 |             2
+   21 |         }
+vlib/v/parser/tests/match_comptime_else_err.vv:24:8: error: invalid expression: unexpected `$else`
+   22 |     }
+   23 |     match s {
+   24 |         'a', $else { println('comma') }
+      |              ~~~~~
+   25 |     }
+   26 |     println(n + m)
