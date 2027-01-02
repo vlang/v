@@ -69,7 +69,7 @@ fn (e WitExtern) label() string {
 fn (r Resolver) select_world(name string) !int {
 	if name != '' {
 		return r.worlds[name] or {
-			wit_error(WitPos{}, 'error_unknown_world', 'unknown world `${name}`')
+			return wit_error(WitPos{}, 'error_unknown_world', 'unknown world `${name}`')
 		}
 	}
 	if r.doc.worlds.len != 1 {
