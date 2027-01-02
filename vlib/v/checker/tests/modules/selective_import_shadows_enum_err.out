@@ -1,0 +1,33 @@
+vlib/v/checker/tests/modules/selective_import_shadows_enum_err/main.v:8:17: error: unknown enum field `blue` for `colors.Color`
+    6 | 
+    7 | fn main() {
+    8 |     color := Color.blue
+      |                    ~~~~
+    9 |     println(color)
+   10 |     println(local_color())
+vlib/v/checker/tests/modules/selective_import_shadows_enum_err/main.v:18:13: error: match case `colors.Color.red` is handled more than once
+   16 |     match other {
+   17 |         Color.red {}
+   18 |         Color.red {}
+      |                   ^
+   19 |         else {}
+   20 |     }
+vlib/v/checker/tests/modules/selective_import_shadows_enum_err/main.v:24:3: error: match case `colors.Shade` is handled more than once
+   22 |     match choice {
+   23 |         Shade {}
+   24 |         Shade {}
+      |         ~~~~~
+   25 |         int {}
+   26 |     }
+vlib/v/checker/tests/modules/selective_import_shadows_enum_err/main.v:28:10: error: `.sort()` can only use `a` or `b` as argument, e.g. `arr.sort(a < b)`
+   26 |     }
+   27 |     mut numbers := [2, 1]
+   28 |     numbers.sort(a < int(Color.green))
+      |             ~~~~~~~~~~~~~~~~~~~~~~~~~~
+   29 | }
+vlib/v/checker/tests/modules/selective_import_shadows_enum_err/main.v:28:23: error: can not access external variable `Color`
+   26 |     }
+   27 |     mut numbers := [2, 1]
+   28 |     numbers.sort(a < int(Color.green))
+      |                          ~~~~~
+   29 | }

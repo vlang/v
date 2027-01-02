@@ -40,6 +40,29 @@ pub fn attribute_use_end(kinds []int, start int) int {
 	return end
 }
 
+const import_marker = '@import@'
+
+// import_marker_name returns the name in the tree of a module that is imported as `alias`, where a
+// local variable named `alias` must not hide it. The source cannot spell it.
+pub fn import_marker_name(alias string) string {
+	return alias + import_marker
+}
+
+// is_import_marker_name reports whether `name` is one of import_marker_name.
+pub fn is_import_marker_name(name string) bool {
+	return name.ends_with(import_marker)
+}
+
+// written_import_name returns the alias of a name of import_marker_name, and other names as they are.
+pub fn written_import_name(name string) string {
+	return name.trim_string_right(import_marker)
+}
+
+// display_import_names replaces the names of import_marker_name in a text that the user sees.
+pub fn display_import_names(text string) string {
+	return text.replace(import_marker, '')
+}
+
 pub const static_type_method_name_marker = '@static@'
 
 // empty_node_ids returns `len` ids that are all empty_node. A single memset
@@ -1174,6 +1197,13 @@ pub mut:
 	// shared_import_names holds the names that mean different modules in the files of the program
 	// (types.name_shared_imports_in_full). An array length only has one that is a full path.
 	shared_import_names map[string]bool
+	// full_import_types has `<file>\x00<module>` for each file where types of that module have its
+	// full name instead of the alias of the import, and the marker name of the import in
+	// expressions (types.name_shared_imports_in_full).
+	full_import_types map[string]bool
+	// selected_type_names has the full name of each type that stands for `<file>\x00<name>`, where
+	// the name is no longer in the import of the file, for questions about its source text.
+	selected_type_names map[string]string
 	// cached_header_sources maps each module cache header parsed in place of a
 	// module's sources to one of those sources, so diagnostics and ownership can
 	// judge a warm header by the code it stands for rather than by where the
