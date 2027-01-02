@@ -1490,3 +1490,21 @@ fn main() {
 	assert code == 0, out
 	assert out.split_into_lines() == ['true'], out
 }
+
+// A program that imports strconv for one function only exports what it uses, not
+// the float helpers that are declared in a `$if` block of the module.
+fn test_tour_strconv_import_exports_what_it_uses() {
+	module := tour_compile('strconv_exports', '
+import strconv
+
+fn main() {
+	println(strconv.atoi("12") or { 0 })
+	println(1.5)
+}
+')!
+	text := module.bytestr()
+	assert text.contains('strconv__atoi')
+	for name in ['big_mul_add', 'shortest_decimal', 'float_to_str', 'round_ratio', 'ftoa_64', 'atof64'] {
+		assert !text.contains(name), name
+	}
+}

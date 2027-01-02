@@ -66,6 +66,8 @@ mut:
 	tc       &types.TypeChecker = unsafe { nil }
 	used_fns map[string]bool
 	mod      &Module = unsafe { nil }
+	// builtin functions, and the ones that only builtin calls: they are not exported
+	runtime_fns map[string]bool
 	// per-function state
 	cur           Code
 	local_types   []u8
@@ -257,11 +259,7 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 	mut source_modules := map[string]string{}
 	mut source_imports := g.file_aliases.clone()
 	mut file := ''
-	// The modules that only builtin imports.
-	mut runtime_modules := {
-		'builtin': true
-	}
-	for i, node in g.a.nodes {
+	for node in g.a.nodes {
 		if node.kind == .file {
 			file = node.value
 			// Flat ASTs include a trailing file node after each file's declarations.
@@ -278,11 +276,6 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 				node.value.all_after_last('.')
 			}
 			source_imports[file][alias] = node.value
-			if i < g.a.user_code_start {
-				runtime_modules[node.value] = true
-			} else {
-				runtime_modules.delete(node.value)
-			}
 		}
 	}
 	mut bits_intrinsics := map[string]u8{}
@@ -305,7 +298,7 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 			}
 		}
 		explicit_export := g.explicit_export_fn_name(f)
-		if explicit_export != none || (!runtime_modules[f.module]
+		if explicit_export != none || (key !in g.runtime_fns
 			&& (!is_intrinsic || key in indirect_refs || f.module in ['', 'main'])) {
 			exports[key] = explicit_export or { export_fn_name(f.module, f.name) }
 		}
@@ -545,6 +538,7 @@ fn (mut g Gen) collect_user_fns_with_indirect() ([]FnInfo, map[string]bool) {
 	mut cur_module := ''
 	mut cur_file := ''
 	mut cur_module_path := ''
+	mut module_files := map[string]bool{}
 	for i in 0 .. g.a.nodes.len {
 		node := g.a.nodes[i]
 		match node.kind {
@@ -558,6 +552,9 @@ fn (mut g Gen) collect_user_fns_with_indirect() ([]FnInfo, map[string]bool) {
 				// Only files that declare a non-main module are imported modules;
 				// resolve their import path. Main files (no decl or `module main`)
 				// must never be classified by a directory-name coincidence.
+				if cur_module !in ['', 'main'] {
+					module_files[cur_file] = true
+				}
 				cur_module_path = if cur_module != '' && cur_module != 'main' {
 					g.module_path_for_file(cur_file)
 				} else {
@@ -620,10 +617,11 @@ fn (mut g Gen) collect_user_fns_with_indirect() ([]FnInfo, map[string]bool) {
 	}
 	// SSA synthesizes main from executable file children. Treat its statements
 	// as roots too, using the file's imports to resolve calls and fn references.
+	// An imported module has no statements, only declarations in `$if` blocks.
 	mut script_keys := []string{}
 	for file_idx, file_node in g.a.nodes {
 		if file_idx < g.a.user_code_start || file_node.kind != .file
-			|| file_node.children_count == 0 {
+			|| file_node.children_count == 0 || file_node.value in module_files {
 			continue
 		}
 		for i in 0 .. file_node.children_count {
@@ -662,13 +660,25 @@ fn (mut g Gen) collect_user_fns_with_indirect() ([]FnInfo, map[string]bool) {
 			work << key
 		}
 	}
+	// Follow builtin functions last, to tell what only they call.
 	mut walked := map[string]bool{}
-	for work.len > 0 {
+	mut builtin_work := []string{}
+	mut in_builtin := false
+	for work.len > 0 || builtin_work.len > 0 {
+		if work.len == 0 {
+			in_builtin = true
+			work << builtin_work.pop()
+		}
 		key := work.pop()
 		if key in walked {
 			continue
 		}
 		f := candidates[key]
+		if f.module == 'builtin' && !in_builtin {
+			g.runtime_fns[key] = true
+			builtin_work << key
+			continue
+		}
 		if g.is_verified_intrinsic_fn(f) && key !in indirect_refs
 			&& g.explicit_export_fn_name(f) == none {
 			continue
@@ -677,6 +687,9 @@ fn (mut g Gen) collect_user_fns_with_indirect() ([]FnInfo, map[string]bool) {
 		for callee_key in g.called_candidate_keys(f, candidates, mut indirect_refs) {
 			if callee_key !in reached {
 				reached[callee_key] = true
+				if in_builtin {
+					g.runtime_fns[callee_key] = true
+				}
 			}
 			if callee_key !in walked {
 				work << callee_key
