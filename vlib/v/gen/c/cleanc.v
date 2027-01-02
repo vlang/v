@@ -1907,6 +1907,11 @@ fn (mut g FlatGen) assign_ierror_pointer_alias(name string, needs_copy bool) {
 	if name.len == 0 {
 		return
 	}
+	if !needs_copy && !g.tracks_ierror_pointer_alias() {
+		// There is no entry to replace, and an absent one already reads as
+		// "no copy needed".
+		return
+	}
 	current_idx := g.ierror_stack_pointer_aliases.len - 1
 	if idx := g.ierror_pointer_alias_scope_index(name) {
 		previous := if name in g.ierror_stack_pointer_aliases[idx] {
