@@ -1,0 +1,46 @@
+fn main() {
+	for shared i := 0; i < 2; i++ {
+		println(i)
+	}
+	for shared i, j := 0, 1; i < 2; i++ {
+		println(i + j)
+	}
+	for i, shared j := 0, 1; i < 2; i++ {
+		println(i + j)
+	}
+	for mut shared i := 0; i < 2; i++ {
+		println(i)
+	}
+	for shared mut i := 0; i < 2; i++ {
+		println(i)
+	}
+	for shared x in [1, 2] {
+		println(x)
+	}
+	for i, shared x in [1, 2] {
+		println(i + x)
+	}
+	for mut static i := 0; i < 2; i++ {
+		println(i)
+	}
+	for mut atomic i := 0; i < 2; i++ {
+		println(i)
+	}
+	for mut mut i := 0; i < 2; i++ {
+		println(i)
+	}
+	for mut i, j := 0, 1; i < 2; i++ {
+		println(i + j)
+	}
+	for i, mut j := 0, 1; i < 2; i++ {
+		println(i + j)
+	}
+	mut n := 0
+	for mut n < 2 {
+		println(n)
+		n++
+	}
+	for mut true {
+		break
+	}
+}

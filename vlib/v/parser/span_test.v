@@ -549,6 +549,43 @@ fn main() {
 	assert saw_shared_prefix
 }
 
+fn test_shared_identifier_in_for_loops_and_standalone_shared_decl() {
+	src := 'struct Box {}
+
+fn main() {
+	shared box := Box{}
+	_ = box
+	for i := 0; i < 2; i++ {
+		_ = i
+	}
+	for shared := 0; shared < 2; shared++ {
+		_ = shared
+	}
+	for shared in [1, 2] {
+		_ = shared
+	}
+	mut items := [1, 2]
+	for mut shared in items {
+		shared++
+	}
+	mut shared := true
+	for shared && true {
+		shared = false
+	}
+	if shared && true {
+		_ = shared
+	}
+}
+'
+	mut p := Parser.new(pref.new_preferences())
+	ast := p.parse_text('shared_for_loops.v', src)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	assert ast.nodes.any(it.kind == .decl_assign && it.value == 'shared')
+	assert ast.nodes.filter(it.kind == .for_stmt).len == 3
+	assert ast.nodes.filter(it.kind == .for_in_stmt).len == 2
+	assert ast.nodes.any(it.kind == .if_expr)
+}
+
 // Address-of expressions (`&Foo{}`, `&[]T{}`, `&T(x)`) span from the `&` through
 // the whole operand; the pointer/array-init variants build their nodes directly
 // on the flat AST, so they must still carry a valid, full span.

@@ -224,3 +224,18 @@ fn main() {
 		assert err.msg().contains('duplicate match case `1`'), err.msg()
 	}
 }
+
+fn test_fastc_invalid_for_mut_and_shared_headers_fall_back() {
+	invalid_sources := [
+		'module main\nfn main() { for mut i := 0; i < 2; i++ { println(i) } }\n',
+		'module main\nfn main() { mut x := 0; for mut x < 2 { x++ } }\n',
+		'module main\nfn main() { mut x := 0; for mut ; x < 2; x++ { println(x) } }\n',
+		'module main\nfn main() { mut a := [1, 2]; for mut i, x in a { println(i + x) } }\n',
+		'module main\nfn main() { for shared i := 0; i < 2; i++ { println(i) } }\n',
+	]
+	for idx, src in invalid_sources {
+		if _ := generate(src, 'invalid_for_${idx}.v', pref.new_preferences()) {
+			assert false, 'invalid for header was accepted by fastc: ${src}'
+		}
+	}
+}
