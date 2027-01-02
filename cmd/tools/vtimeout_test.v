@@ -567,7 +567,7 @@ fn test_a_folder_of_path_that_may_not_be_searched_counts_on_unix() {
 	os.chmod(locked, 0o755)!
 	os.setenv('PATH', old_path, true)
 	for res in results {
-		assert res.exit_code == $if macos { 127 } $else { 126 }, res.output
+		assert res.exit_code == $if macos || freebsd { 127 } $else { 126 }, res.output
 		assert res.output.contains('vtimeout_locked'), res.output
 	}
 }

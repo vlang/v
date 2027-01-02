@@ -105,6 +105,7 @@ fn test_help_topic_with_cli_mod() {
 	assert res.output.contains('Usage: v init [flags]')
 	assert res.output.contains('Sets up a V project within the current directory.')
 	assert res.output.contains('Flags:')
-	assert res.output.contains('--bin               Use the template for an executable application [default]')
+	// A long description continues on the next line.
+	assert res.output.fields().join(' ').contains('--bin Use the template for an executable application [default]')
 	assert res.output.contains('--lib               Use the template for a library project.')
 }

@@ -261,6 +261,7 @@ fn (mut g Generator) unmodeled_length(node &flat.Node, owner Value, state State)
 // of the same expression while no code can change it.
 fn (mut g Generator) unknown_length(node &flat.Node, owner Value, state State) string {
 	array := g.a.child(node, 0)
+	if length := g.constant_array_length(array, owner, state) { return length }
 	key := '${g.read_key(owner, g.a.node(array))}.len'
 	if cached := g.snapshots[key] { return cached.term }
 	half := g.fresh_scalar('${g.source_text(g.a.node(array))}.len', .integer)
@@ -270,6 +271,35 @@ fn (mut g Generator) unknown_length(node &flat.Node, owner Value, state State) s
 		g.snapshots[key] = length
 	}
 	return length.term
+}
+
+// constant_array_length gives the length of an unmodeled array constant, such as `os.args`.
+// V code cannot append to a constant or replace it, so all reads in a function give the same
+// length, as `current_constant` does for the other arrays.
+fn (mut g Generator) constant_array_length(array_id flat.NodeId, owner Value, state State) ?string {
+	if owner.pointer || container_kind(owner.type_name) != 'array' { return none }
+	array := g.a.node(array_id)
+	file, _ := g.node_source(array)
+	mut scope := g.modules[file]
+	if array.kind == .selector && array.children_count == 1 {
+		name := g.a.child_node(array, 0)
+		if name.kind != .ident || name.children_count != 0 || name.value in state.bindings {
+			return none
+		}
+		scope = g.file_imports[file][name.value] or { return none }
+	} else if array.kind != .ident || array.children_count != 0 || array.value in state.bindings {
+		return none
+	}
+	id := g.module_constants[scope][array.value] or { return none }
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return none }
+	key := 'length of ${int(id)}'
+	if known := g.constant_values[key] { return known.term }
+	length := g.fresh_length('${g.source_text(array)}.len')
+	g.constant_values[key] = Value{
+		typ:  .integer
+		term: length
+	}
+	return length
 }
 
 // read_key names a read of unmodeled memory. The same spelling reads the same
@@ -310,6 +340,12 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 			return Value{
 				typ:  .integer
 				term: snapshot.length
+			}
+		}
+		if length := g.constant_array_length(g.a.child(node, 0), owner, state) {
+			return Value{
+				typ:  .integer
+				term: length
 			}
 		}
 		// One length per path and memory epoch, like a snapshot.

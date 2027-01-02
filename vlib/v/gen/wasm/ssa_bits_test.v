@@ -15,6 +15,7 @@ fn bits_test_dir(name string) string {
 	return dir
 }
 
+// bits_wasm_code_has_opcode reports whether a function other than the allocator has `target`.
 fn bits_wasm_code_has_opcode(bytes []u8, target u8) bool {
 	mut pos := 8
 	for pos + 2 <= bytes.len {
@@ -78,11 +79,17 @@ fn bits_wasm_code_has_opcode(bytes []u8, target u8) bool {
 					}
 					pos++
 				}
+				mut in_body := false
+				mut is_allocator := false
 				for pos < bend {
 					op := bytes[pos]
 					pos++
 					if op == target {
-						return true
+						in_body = true
+					}
+					if op == 0x40 {
+						// Only the allocator grows the memory. Its size classes use `i32.clz`.
+						is_allocator = true
 					}
 					if op in [u8(0x02), 0x03, 0x04] {
 						pos++
@@ -167,6 +174,9 @@ fn bits_wasm_code_has_opcode(bytes []u8, target u8) bool {
 							}
 						}
 					}
+				}
+				if in_body && !is_allocator {
+					return true
 				}
 			}
 		}

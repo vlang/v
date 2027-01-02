@@ -102,11 +102,14 @@ pub const test_timeout_env = 'VTEST_TIMEOUT'
 pub const retry_timeout_env = 'VTEST_RETRY_TIMEOUT'
 
 // Each worker compiles a separate test program, so bound automatic parallelism
-// by a memory budget per worker, and by the CPU count. Test builds of the
-// compiler's own modules peak at 0.4-1.5 GiB of RSS, a median of 0.6 GiB, and
-// the test programs at under 0.7 GiB (`/usr/bin/time -l` on macOS arm64, for
-// `vlib/v/{types,transform,gen/c,modulecache,driver}`), so 2 GiB leaves room for
-// the occasional larger build. VJOBS remains an explicit override.
+// by a memory budget per worker, and by the CPU count. On Linux and Windows
+// the budget uses memory available now, not installed RAM: a desktop with most
+// of its memory already in use cannot host one worker per 2 GiB of total
+// memory. Test builds of the compiler's own modules peak at 0.4-1.5 GiB of RSS,
+// a median of 0.6 GiB, and the test programs at under 0.7 GiB (`/usr/bin/time -l`
+// on macOS arm64, for `vlib/v/{types,transform,gen/c,modulecache,driver}`), so
+// 2 GiB leaves room for the occasional larger build. VJOBS remains an explicit
+// override.
 const test_job_memory_budget = u64(2) * 1024 * 1024 * 1024
 
 // get_test_timeout_s returns the per-test wall limit in seconds. It reads VTEST_TIMEOUT,
@@ -346,11 +349,72 @@ fn effective_test_memory(physical_memory u64, cgroup_memory_limit u64) u64 {
 
 fn test_runner_memory() !u64 {
 	physical_memory := u64(runtime.total_memory()!)
+	mut cgroup_memory_limit := ?u64(none)
 	$if linux {
-		cgroup_memory_limit := cgroup_memory_limit_from_contents(os.read_file('/proc/self/cgroup')!, os.read_file('/proc/self/mountinfo')!) or { return physical_memory }
-		return effective_test_memory(physical_memory, cgroup_memory_limit)
+		cgroup_contents := os.read_file('/proc/self/cgroup')!
+		mountinfo_contents := os.read_file('/proc/self/mountinfo')!
+		if limit := cgroup_memory_limit_from_contents(cgroup_contents, mountinfo_contents) {
+			cgroup_memory_limit = limit
+		}
 	}
-	return physical_memory
+	return test_memory_budget(physical_memory, cgroup_memory_limit, test_runner_available_memory())
+}
+
+// test_memory_budget is the lowest of the physical memory, the cgroup memory limit,
+// and the memory available now. A missing limit or reading does not lower the budget.
+fn test_memory_budget(physical_memory u64, cgroup_memory_limit ?u64, available_memory ?u64) u64 {
+	mut budget := physical_memory
+	if limit := cgroup_memory_limit {
+		budget = effective_test_memory(physical_memory, limit)
+	}
+	return capped_test_memory(budget, available_memory)
+}
+
+// capped_test_memory lowers a total-memory budget to memory available now.
+// A missing available reading leaves the budget unchanged. Zero available
+// memory is kept, so the worker count falls back to one.
+fn capped_test_memory(budget u64, available_memory ?u64) u64 {
+	if available := available_memory {
+		if available < budget {
+			return available
+		}
+	}
+	return budget
+}
+
+// test_runner_available_memory is the memory a new worker can still take.
+// Linux reports that as MemAvailable. Windows reports available physical
+// memory. macOS and the BSDs report only free pages, which stay low while
+// reclaimable cache is still usable, so those hosts keep the total-memory
+// budget. A failed read also leaves that budget unchanged.
+fn test_runner_available_memory() ?u64 {
+	$if linux {
+		contents := os.read_file('/proc/meminfo') or { return none }
+		return mem_available_bytes_from_meminfo(contents)
+	}
+	$if windows {
+		free_bytes := runtime.free_memory() or { return none }
+		return u64(free_bytes)
+	}
+	return none
+}
+
+// mem_available_bytes_from_meminfo reads Linux MemAvailable, in bytes.
+fn mem_available_bytes_from_meminfo(contents string) ?u64 {
+	for line in contents.split_into_lines() {
+		if !line.starts_with('MemAvailable:') {
+			continue
+		}
+		fields := line.fields()
+		if fields.len < 2 {
+			return none
+		}
+		if !fields[1].bytes().all(it.is_digit()) {
+			return none
+		}
+		return fields[1].u64() * 1024
+	}
+	return none
 }
 
 fn test_session_jobs(will_compile bool, cpu_jobs int, total_memory u64, configured_jobs int) int {
@@ -842,7 +906,23 @@ fn add_automatic_execution_retry(mut details TestDetails, result os.Result) {
 	}
 }
 
-pub fn new_test_session(_vargs string, will_compile bool) TestSession {
+@[params]
+pub struct TestSessionParams {
+pub:
+	dry_run bool // the caller only lists files: stdout is for their paths, and notes go to stderr
+}
+
+// print_note prints a note about a session to stdout, or to stderr for a dry run.
+pub fn print_note(message string, dry_run bool) {
+	if dry_run {
+		eprintln(message)
+	} else {
+		println(message)
+	}
+}
+
+// new_test_session prepares a session with the compiler arguments `_vargs` and a VTMP of its own.
+pub fn new_test_session(_vargs string, will_compile bool, params TestSessionParams) TestSession {
 	mut skip_files := []string{}
 	vexe := pref.vexe_path()
 	vroot := os.dir(vexe)
@@ -895,7 +975,7 @@ pub fn new_test_session(_vargs string, will_compile bool) TestSession {
 	}
 	if keep_session {
 		ts.rm_binaries = false
-		println('> vtmp_dir: ${new_vtmp_dir}')
+		print_note('> vtmp_dir: ${new_vtmp_dir}', params.dry_run)
 	}
 
 	ts.handle_test_runner_option()
@@ -1004,6 +1084,46 @@ fn (mut ts TestSession) exit_when_tests_are_cancelled() {
 	exit(128 + cmdexec.bounded_runs_cancelled())
 }
 
+// select_files prepares the session, reduces its files to the ones that VTEST_ONLY selects, and
+// adds those for another OS to skip_files, which then holds resolved paths.
+fn (mut ts TestSession) select_files(remember_paths bool) {
+	ts.skip_files = ts.skip_files.map(os.real_path)
+	ts.init()
+	ts.resolved_paths.clear()
+	mut remaining_files := []string{}
+	for dot_relative_file in ts.files {
+		if ts.build_tools && dot_relative_file.ends_with('_test.v') {
+			continue
+		}
+		if ts.will_compile {
+			file := os.real_path(dot_relative_file)
+			if remember_paths {
+				ts.resolved_paths[dot_relative_file] = file
+			}
+			if !test_file_is_target_of(host_os, file) {
+				ts.skip_files << file
+			}
+		}
+		remaining_files << dot_relative_file
+	}
+	ts.files = vtest.filter_vtest_only(remaining_files, fix_slashes: false)
+}
+
+// files_to_run returns the files that `test` would build and run, in order. It leaves out the
+// ones that `test` reports as skipped, and builds, runs and writes nothing.
+pub fn (mut ts TestSession) files_to_run() []string {
+	ts.select_files(false)
+	ts.setup_build_environment(ts.files)
+	mut files := []string{}
+	for item in ts.files {
+		file := os.real_path(item)
+		if !ts.skips_file(file, get_test_details(file)) && !ts.already_passed(file) {
+			files << item
+		}
+	}
+	return files
+}
+
 // test processes the selected files and matches compiler exclusions by resolved path.
 pub fn (mut ts TestSession) test() {
 	ts.test_with_sources(map[string]string{})
@@ -1025,7 +1145,6 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	} else {
 		ts.clean_up_when_interrupted()
 	}
-	ts.skip_files = ts.skip_files.map(os.real_path)
 	// Ensure that .tmp.c files generated from compiling _test.v files,
 	// are easy to delete at the end, *without* affecting the existing ones.
 	current_wd := os.getwd()
@@ -1033,27 +1152,9 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 		ts.root_relative = true
 	}
 
-	ts.init()
 	remember_paths := ts.can_batch_tests()
-	ts.resolved_paths.clear()
-	mut remaining_files := []string{}
-	for dot_relative_file in ts.files {
-		if ts.build_tools && dot_relative_file.ends_with('_test.v') {
-			continue
-		}
-		if ts.will_compile {
-			file := os.real_path(dot_relative_file)
-			if remember_paths {
-				ts.resolved_paths[dot_relative_file] = file
-			}
-			if !test_file_is_target_of(host_os, file) {
-				ts.skip_files << file
-			}
-		}
-		remaining_files << dot_relative_file
-	}
-	remaining_files = vtest.filter_vtest_only(remaining_files, fix_slashes: false)
-	ts.files = remaining_files
+	ts.select_files(remember_paths)
+	remaining_files := ts.files.clone()
 	ts.benchmark.set_total_expected_steps(remaining_files.len)
 	list := os.getenv_opt(test_list_units_env)
 	mut build_inputs := if ts.will_compile {
@@ -1305,6 +1406,33 @@ fn (ts &TestSession) resolved_test_path(file string) string {
 	return ts.resolved_paths[file] or { os.real_path(file) }
 }
 
+// skips_file reports whether the session leaves out the file at the resolved path `file`: one
+// that is in skip_files, one whose `// vtest build:` constraint does not hold, or a JS test.
+// Formatting, vetting and building tools process every file.
+fn (ts &TestSession) skips_file(file string, details TestDetails) bool {
+	if ts.build_tools || ts.vargs.contains('fmt') || ts.vargs.contains('vet') {
+		return false
+	}
+	if ts.will_compile && details.vbuild != '' {
+		should_be_built := ts.build_environment.eval(details.vbuild) or {
+			eprintln('${file}:${details.vbuild_line}:17: error during parsing the `// v test build` expression `${details.vbuild}`: ${err}')
+			false
+		}
+		$if trace_should_be_built ? {
+			eprintln('${file} has specific build constraint: `${details.vbuild}` => should_be_built: `${should_be_built}`')
+			eprintln('>          env   facts: ${ts.build_environment.facts}')
+			eprintln('>          env defines: ${ts.build_environment.defines}')
+		}
+		if !should_be_built {
+			return true
+		}
+	}
+	// Keep JS tests disabled unless the session explicitly targets the JS
+	// backend (`v -b js test`).
+	return file in ts.skip_files
+		|| (file.ends_with('_test.js.v') && !session_vargs_select_js_backend(ts.vargs))
+}
+
 // run_test_file compiles and runs one test file, in the folder `test_id` of the session.
 fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int, mut tls_bench benchmark.Benchmark) voidptr {
 	abs_path := ts.resolved_test_path(item)
@@ -1410,27 +1538,9 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 	if isolated_cache {
 		exec_env['V3CACHE'] = os.join_path(test_folder_path, 'v3cache')
 	}
-	mut should_be_built := true
-	if ts.will_compile && produces_file_output && details.vbuild != '' {
-		should_be_built = ts.build_environment.eval(details.vbuild) or {
-			eprintln('${file}:${details.vbuild_line}:17: error during parsing the `// v test build` expression `${details.vbuild}`: ${err}')
-			false
-		}
-		$if trace_should_be_built ? {
-			eprintln('${file} has specific build constraint: `${details.vbuild}` => should_be_built: `${should_be_built}`')
-			eprintln('>          env   facts: ${ts.build_environment.facts}')
-			eprintln('>          env defines: ${ts.build_environment.defines}')
-		}
-	}
-
 	ts.benchmark_step()
 	tls_bench.step()
-	// Keep JS tests disabled unless the session explicitly targets the JS
-	// backend (`v -b js test`). Formatting and vetting still process these
-	// sources without compiling them.
-	if produces_file_output && !ts.build_tools
-		&& (!should_be_built || abs_path in ts.skip_files
-			|| (abs_path.ends_with('_test.js.v') && !session_vargs_select_js_backend(ts.vargs))) {
+	if ts.skips_file(file, details) {
 		ts.benchmark_skip()
 		tls_bench.skip()
 		if !hide_skips {
@@ -1483,7 +1593,8 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 	mut test_succeeded := true
 	mut compile_cmd_duration := time.Duration(0)
 	mut cmd_duration := time.Duration(0)
-	if ts.show_stats {
+	// With statistics, the compiler runs the test too, but it only writes the script of a JS one.
+	if ts.show_stats && !run_js {
 		ts.append_message(.cmd_begin, cmd, mtc)
 		d_cmd := time.new_stopwatch()
 		mut res, stats_run_timed_out := ts.exec_timed(compile_argv, exec_env, mtc)
@@ -1966,9 +2077,9 @@ fn least_free_memory(done chan bool) u64 {
 				return least
 			}
 			time.second {
-				free := u64(runtime.free_memory() or { continue })
-				if free < least {
-					least = free
+				free_now := u64(runtime.free_memory() or { continue })
+				if free_now < least {
+					least = free_now
 				}
 			}
 		}
@@ -2146,12 +2257,8 @@ fn (ts &TestSession) shared_v_compilers_to_build(files []string, need_plain bool
 				continue
 			}
 		}
-		if ts.can_resume_file(path) {
-			// The worker still checks progress records and reports any read errors.
-			resume := ts.read_test_resume(path, source) or { TestResume{} }
-			if resume.passed {
-				continue
-			}
+		if ts.already_passed(path) {
+			continue
 		}
 		if plain_remaining > 0 {
 			plain_remaining--

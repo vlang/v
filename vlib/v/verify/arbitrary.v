@@ -88,6 +88,7 @@ mut:
 	breaks []State
 	exit   State
 	paces  []LoopPace
+	guards []ExitGuard
 }
 
 // LoopPace says that `name` grows by at most one in an iteration, and what grows by at
@@ -241,6 +242,7 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 		}
 		g.check_counters(node, loop, changes, state, outcome.backs)
 		g.check_paces(node, outcome)
+		g.check_exit_guards(node, state, outcome)
 		names := state.bindings.keys()
 		for name in names {
 			state.bindings[name] = outcome.exit.bindings[name] or {
@@ -261,10 +263,12 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 // arbitrary iteration, and reports whether it did. `unfinished` holds when another
 // iteration would follow. The expansion stays when no values are found for which it does,
 // when the loop has no other translation, or when it may never end: its goal says so.
+// A chain of multiplications, as `n = n * 10 + digit` gives, is out of reach for solvers.
 fn (mut g Generator) translates_arbitrary(node &flat.Node, loop ArbitraryLoop, start Checkpoint, unfinished string, mut state State) bool {
 	if g.in_contract || g.constant_stack.len > 0 || g.describes_calls
 		|| 'total' in g.policies[g.function_name] || !g.surely_ends(loop)
-		|| !has_witness(g.definitions, g.path_and(state.path, unfinished)) {
+		|| !(loop.body.any(g.multiplies_itself(it))
+			|| has_witness(g.definitions, g.path_and(state.path, unfinished))) {
 		return false
 	}
 	expanded := g.checkpoint(state)
@@ -298,6 +302,12 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, ch
 	mut guard := 'true'
 	mut typed_index := Value{}
 	mut paces := []LoopPace{}
+	guards := g.exit_guards(loop, changes, entry)
+	for leaving in guards {
+		if condition := g.exit_guard_condition(leaving, entry, current) {
+			current.path = g.path_and(current.path, condition)
+		}
+	}
 	outer_scope := g.comptime_scope
 	defer {
 		g.comptime_scope = outer_scope
@@ -358,8 +368,9 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, ch
 		guard = g.define('(bvslt ${index} ${high})', .boolean).term
 	}
 	mut outcome := LoopOutcome{
-		paces: paces
-		exit:  State{
+		paces:  paces
+		guards: guards
+		exit:   State{
 			bindings: current.bindings.clone()
 			path:     g.path_and(current.path, negate(guard))
 		}
@@ -549,6 +560,8 @@ fn (mut g Generator) loop_head(node &flat.Node, loop ArbitraryLoop, changes Loop
 				head.path = g.path_and(head.path, '(bvsge ${fresh.term} ${value.term})')
 			} else if g.counts_down(loop, name, value.typ) {
 				head.path = g.path_and(head.path, '(bvsle ${fresh.term} ${value.term})')
+			} else if g.accumulates(loop, name, value, entry) {
+				head.path = g.path_and(head.path, g.sign_condition(fresh, value))
 			}
 		}
 		head.bindings[name] = Binding{ ...binding, value: fresh }
@@ -745,7 +758,16 @@ fn (mut g Generator) check_counters(node &flat.Node, loop ArbitraryLoop, changes
 	for name, binding in entry.bindings {
 		if !changes.keys[name] { continue }
 		up := g.counts_up(loop, name, binding.value.typ)
-		if !up && !g.counts_down(loop, name, binding.value.typ) { continue }
+		if !up && !g.counts_down(loop, name, binding.value.typ) {
+			if !g.accumulates(loop, name, binding.value, entry) { continue }
+			for back in backs {
+				if back.path == 'false' { continue }
+				after := back.bindings[name] or { continue }
+				g.obligation(node, 'the loop keeps `${name}` at or above zero',
+					g.sign_condition(after.value, binding.value), back.path)
+			}
+			continue
+		}
 		for back in backs {
 			if back.path == 'false' { continue }
 			after := back.bindings[name] or { continue }
