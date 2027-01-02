@@ -10780,9 +10780,12 @@ fn (c &CallCollector) struct_lookup_name(type_name_id u32, cur_module string) u3
 		}
 		return u32(0)
 	}
-	if info := c.struct_decls[type_name_id] {
-		if info.module.len == 0 || info.module == cur_module { return type_name_id }
-	}
+	// A struct is indexed by its bare name as well as by its qualified one (the
+	// first declaration of a name holds the bare key). Without the bare key no
+	// module declares the type, and most types asked about are not structs: do
+	// not compose (and intern) a qualified spelling for each module that asks.
+	info := c.struct_decls[type_name_id] or { return u32(0) }
+	if info.module.len == 0 || info.module == cur_module { return type_name_id }
 	if cur_module.len > 0 && cur_module != 'main' && cur_module != 'builtin' {
 		qualified := flat.source_type_composition_two(.qualified, flat.source_type_id(cur_module), type_name_id)
 		if qualified in c.struct_decls { return qualified }
