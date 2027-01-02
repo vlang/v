@@ -513,12 +513,13 @@ fn main() {
 	x := a.pop()
 	assert int(x) >= 0 && int(x) <= 255
 	assert a.len == 1
+	y := a.pop_left()
 	$if little_endian {
 		assert x == 255
+		assert y == 1
 		mut b := More([128, 1])
 		assert b.pop_left() == 128
 	}
-	a.pop()
 	assert a.len == 0
 }
 ```
@@ -1018,7 +1019,8 @@ The verifier expands loops over immutable arrays and ranges with immutable `int`
 bounds when their length is known to be small, as after `requires n <= 8`.
 When it finds inputs that exceed the expansion budget, it can check one arbitrary
 iteration, as in `matching` below. A local that the loop changes is then unknown
-after it, apart from simple bounds on counters.
+after it, apart from simple bounds on counters and accumulators, as in `first_word`
+and `parse_number`. Each of these bounds is a goal of its own.
 Here the first loop visits a fixed array. The second exits on its first iteration
 even when the upper bound is large. Loops over string literals and checked string
 slices visit bytes, with indices starting at zero. A loop over a mutable string
@@ -1035,6 +1037,37 @@ length but treats elements as unknown when the loop might write shared memory.
 When a loop iterates `a[lo..hi]` directly, index zero refers to the original `a[lo]`.
 A dynamic array slice shares its buffer, so the same rule for writes applies.
 A fixed array slice copies the selected elements before the loop.
+
+```v
+fn first_word(text string) string {
+	mut i := 0
+	for i < text.len && text[i] != ` ` {
+		i++
+	}
+	assert i <= text.len
+	return text[..i]
+}
+
+fn parse_number(text string) i64 {
+	mut n := i64(0)
+	for c in text {
+		if !c.is_digit() {
+			return -1
+		}
+		n = n * 10 + i64(c - `0`)
+		if n > 1000000 {
+			return -1
+		}
+	}
+	assert n >= 0 && n <= 1000000
+	return n
+}
+
+fn main() {
+	println(first_word('ab c'))
+	println(parse_number('42'))
+}
+```
 
 ```v shared
 module properties

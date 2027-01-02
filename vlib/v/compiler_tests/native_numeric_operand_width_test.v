@@ -26,7 +26,8 @@ fn numeric_small_expression(value i8, amount u64) u8 {
 
 @[noinline]
 fn numeric_literal_shift(amount u64) u32 {
-	return -16 >>> amount
+	// The literal is an `int`, which has the width of a pointer.
+	return u32(-16 >>> amount)
 }
 
 @[noinline]
@@ -80,9 +81,9 @@ fn test_numeric_shift_operand_width_and_full_count() {
 	assert numeric_small_shift(-16, 256) == 0
 	assert numeric_small_expression(-16, 3) == 30
 	assert numeric_small_expression(-16, 8) == 0
-	assert numeric_literal_shift(3) == 536870910
-	assert numeric_literal_shift(32) == 0
-	assert literal_logical_shift == 536870910
+	assert numeric_literal_shift(3) == $if x64 { u32(4294967294) } $else { u32(536870910) }
+	assert numeric_literal_shift(64) == 0
+	assert literal_logical_shift == $if x64 { 2305843009213693950 } $else { 536870910 }
 	assert wide_logical_shift == u64(2305843009213693950)
 	assert small_logical_shift == 30
 	assert numeric_arithmetic_shift(-16, 3) == -2

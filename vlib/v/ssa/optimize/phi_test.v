@@ -244,3 +244,53 @@ fn test_boolean_join_preserves_successor_phi_inputs() {
 		assert verify(m).len == 0
 	}
 }
+
+// Inlining can leave a short-circuit guard and an inverse check of the same
+// array length. Only the non-short-circuited edge knows the index is valid.
+fn test_arm64_threaded_guard_reuses_length_only_on_the_checked_path() {
+	for mode in ['same', 'store', 'other', 'join', 'atomic'] {
+		mut m := ssa.Module.new()
+		m.target = ssa.TargetData{ arch: 'arm64' }
+		bit := m.type_store.get_int(1)
+		word := m.type_store.get_int(64)
+		ptr := m.type_store.get_ptr(word)
+		f := m.new_function('lookup', word)
+		ok := m.add_value(.argument, bit, 'ok', 0)
+		index := m.add_value(.argument, word, 'index', 1)
+		length := m.add_value(.argument, ptr, 'length', 2)
+		other := m.add_value(.argument, ptr, 'other', 3)
+		for arg in [ok, index, length, other] {
+			m.func_add_param(f, arg)
+		}
+		entry := m.add_block(f, 'entry')
+		check := m.add_block(f, 'check')
+		join := m.add_block(f, 'join')
+		access := m.add_block(f, 'access')
+		miss := m.add_block(f, 'miss')
+		hit := m.add_block(f, 'hit')
+		fallback := m.add_block(f, 'fallback')
+		short := m.get_or_add_const(bit, if mode == 'join' { '1' } else { '0' })
+		zero := m.get_or_add_const(word, '0')
+		m.add_instr(.br, entry, 0, [ok, ssa.ValueID(check), ssa.ValueID(join)])
+		n := m.add_instr(.load, check, word, [length])
+		valid := m.add_instr(.ult, check, bit, [index, n])
+		m.add_instr(.jmp, check, 0, [ssa.ValueID(join)])
+		guard := m.add_instr(.phi, join, bit, [short, ssa.ValueID(entry), valid, ssa.ValueID(check)])
+		m.add_instr(.br, join, 0, [guard, ssa.ValueID(access), ssa.ValueID(miss)])
+		if mode == 'store' {
+			m.add_instr(.store, access, 0, [zero, length])
+		}
+		n2 := m.add_instr(.load, access, word, [if mode == 'other' { other } else { length }])
+		if mode == 'atomic' {
+			m.instrs[m.values[n2].index].atomic_ord = .acquire
+		}
+		invalid := m.add_instr(.uge, access, bit, [index, n2])
+		m.add_instr(.br, access, 0, [invalid, ssa.ValueID(fallback), ssa.ValueID(hit)])
+		m.add_instr(.ret, miss, 0, [zero])
+		m.add_instr(.ret, hit, 0, [index])
+		m.add_instr(.ret, fallback, 0, [m.get_or_add_const(word, '-1')])
+		optimize(mut m)
+		assert verify(m).len == 0, mode
+		assert (fallback in m.funcs[f].blocks) == (mode != 'same'), mode
+	}
+}

@@ -98,6 +98,33 @@ fn test_js_backend_compiles_and_runs_a_program_under_node() {
 	assert run.output.trim_space() == 'hello'
 }
 
+fn test_js_backend_runs_top_level_statements() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('top_level')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	run := js_run_program(root, 'top_level.v', 'fn twice(n int) int {
+	return n * 2
+}
+
+mut total := 0
+for i in 0 .. 3 {
+	total += twice(i)
+}
+\$if linux || macos || windows || !linux {
+	shared_scope := "branch"
+}
+if total == 6 {
+	println("six")
+}
+println(total)
+println(shared_scope)
+', [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.replace('\r\n', '\n') == 'six\n6\nbranch\n', run.output
+}
+
 fn test_js_backend_rejects_a_program_without_a_main_function() {
 	root := js_new_fixture_root('nomains')!
 	defer {
@@ -308,10 +335,13 @@ fn test_js_backend_preserves_packed_integer_arrays() {
 	println(a[1])
 	println(a.len)
 	println(sizeof(a))
+	a[1]++
+	assert int(a[1]) == 88
+	println(a[1])
 }'
 	run := js_run_program(root, 'packed.v', source, [])!
 	assert run.exit_code == 0, run.output
-	assert run.output.replace('\r\n', '\n').trim_space() == '87\n3\n3', run.output
+	assert run.output.replace('\r\n', '\n').trim_space() == '87\n3\n3\n88', run.output
 }
 
 fn test_js_backend_allows_inert_startup_declarations() {
