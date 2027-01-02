@@ -24805,45 +24805,92 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 	tc.resolve_comptime_static_method_values(id, var_name)
 }
 
+// index_arg_names_type reports whether the index argument `id` names a type, as in
+// `h.names[int]`, and not a value, as in `m.names[key]`. Both parse to the same nodes, so a name
+// has to be that of a known type and not that of a value in scope.
+fn (tc &TypeChecker) index_arg_names_type(id flat.NodeId) bool {
+	node := tc.checked_node(id) or { return false }
+	match node.kind {
+		.ident {
+			name := node.value_text()
+			// The parser keeps a composite type such as `chan int` in one ident.
+			if name.contains_any(' &[?!(') { return true }
+			// These builtin structs are no type arguments, but usual names of values.
+			if name in ['array', 'map'] || tc.ident_resolves_to_value(name) { return false }
+			if _ := tc.const_type_for_name(name) { return false }
+		}
+		.selector {
+			base := tc.first_child_node(node) or { return false }
+			if base.kind != .ident || tc.ident_resolves_to_value(base.value_text()) { return false }
+		}
+		.index {
+			base_id := tc.first_child_id(node) or { return false }
+			return tc.index_arg_names_type(base_id)
+		}
+		.prefix {
+			child_id := tc.first_child_id(node) or { return false }
+			return node.op == .amp && tc.index_arg_names_type(child_id)
+		}
+		.array_init, .map_init {
+			return true
+		}
+		else {
+			return false
+		}
+	}
+	type_id := tc.type_expr_source_id(id, false)
+	// `C.name` is as well a C constant; only a declared one is surely a type.
+	if flat.source_type_query(type_id).has(.c_prefix) { return tc.type_symbol_known(type_id) }
+	return tc.type_name_known(type_id)
+}
+
+// static_receiver_is_known reports whether the local that the receiver `id` starts from, such as
+// `q` in `q.me()[0].names`, is declared with a type. Loop-dependent multi-returns and `if` guards
+// declare locals that are not in the scope of a `$for` body that is not unrolled yet.
+fn (tc &TypeChecker) static_receiver_is_known(id flat.NodeId) bool {
+	mut current := id
+	mut is_callee := false
+	for {
+		node := tc.checked_node(current) or { return false }
+		if node.kind == .ident {
+			name := node.value_text()
+			if typ := tc.cur_scope.lookup_id(node.name_id()) {
+				return typ !is Unknown && typ !is MultiReturn
+			}
+			if is_callee || name in tc.imports || name in tc.global_names { return true }
+			if _ := tc.const_type_for_name(name) { return true }
+			return tc.type_symbol_known(node.source_value_id())
+		}
+		if node.children_count == 0 { return true }
+		is_callee = node.kind == .call
+		current = tc.a.child(node, 0)
+	}
+	return false
+}
+
 // resolve_comptime_static_method_values resolves the generic method values that the expression `id`
 // of a `$for` body contains, such as `h.names[int]` in `'${field.name} ${a.map(h.names[int])}'`.
 // The expression itself depends on the loop variable and is not checked before the loop is
 // unrolled, but the transformer binds a method value by the record the check leaves on it.
-// A receiver is looked up in the current scope, so the walk stops where names can have another
-// meaning than they have here: at a node that opens a scope or declares names, at an operand
-// that a smartcast narrows and at the implicit names of array callbacks.
+// An index of a value is left alone, and so is a receiver that is not known yet.
 fn (mut tc TypeChecker) resolve_comptime_static_method_values(id flat.NodeId, var_name string) {
 	node := *(tc.checked_node(id) or { return })
 	if node.kind in [.fn_literal, .lambda_expr, .comptime_if, .comptime_for, .if_expr, .match_stmt,
-		.match_branch, .block, .or_expr, .for_stmt, .for_in_stmt, .select_stmt, .select_branch,
-		.lock_expr, .defer_stmt, .sql_expr, .asm_stmt, .array_init] {
+		.block, .or_expr] {
 		return
 	}
 	if node.kind == .index && node.children_count > 1
 		&& tc.a.child_node(&node, 0).kind == .selector
+		&& tc.children_from(&node, 1).all(tc.index_arg_names_type(it))
+		&& tc.static_receiver_is_known(tc.a.child(&node, 0))
 		&& !tc.ident_is_call_callee_or_generic_base(id)
-		&& !tc.comptime_subtree_references_var(id, var_name)
-		&& !tc.comptime_subtree_references_var(id, 'it') {
+		&& !tc.comptime_subtree_references_var(id, var_name) {
 		if method_type := tc.check_generic_method_value(id, node) {
 			tc.register_synth_type(id, method_type)
 			return
 		}
 	}
-	mut walked := int(node.children_count)
-	if node.kind == .infix && node.op in [.logical_and, .logical_or] && walked >= 2 {
-		lhs_id := tc.a.child(&node, 0)
-		smartcasts := if node.op == .logical_and {
-			tc.extract_smartcasts(lhs_id)
-		} else {
-			tc.extract_else_branch_smartcasts(lhs_id)
-		}
-		if smartcasts.len > 0 { walked = 1 }
-	} else if node.kind == .call && walked > 1 {
-		// `a` and `b` are the compared elements in the arguments of these.
-		callee := tc.a.child_node(&node, 0)
-		if callee.kind == .selector && callee.value in ['sort', 'sorted'] { walked = 1 }
-	}
-	for i in 0 .. walked {
+	for i in 0 .. node.children_count {
 		tc.resolve_comptime_static_method_values(tc.a.child(&node, i), var_name)
 	}
 }

@@ -53,6 +53,14 @@ fn find_comptime_box(name string) ?ComptimeBox {
 	return none
 }
 
+fn new_comptime_box_pair(value string) (ComptimeBox, int) {
+	return new_comptime_box(value), 1
+}
+
+fn new_comptime_box_with_key(value string) (ComptimeBox, string) {
+	return new_comptime_box(value), 'k'
+}
+
 type ComptimeBoxSum = ComptimeBox | int
 
 fn test_generic_method_value_in_comptime_fields_loop() {
@@ -235,4 +243,40 @@ fn test_smartcast_operand_in_comptime_loop() {
 		results << value !is ComptimeBox || value.me().with_arg[key] == field.name
 	}
 	assert results == [true, false, true, false]
+}
+
+fn test_if_guard_receiver_in_comptime_loop() {
+	key := 'k'
+	mut values := []string{}
+	$for field in ComptimeFieldsOwner.fields {
+		if box := find_comptime_box('a') {
+			values << field.name + box.me().with_arg[key]
+		}
+		if other := find_comptime_box(field.name) {
+			values << field.name + other.me().with_arg[key] + [1].map('${it}').join('')
+		}
+	}
+	assert values == ['afound', 'afound1', 'bfound']
+}
+
+fn test_multi_return_receiver_in_comptime_loop() {
+	h := GenericCallbackHolder[string]{'q'}
+	// A value with the name of a builtin struct is still no type argument.
+	array := 'k'
+	mut values := []string{}
+	$for field in ComptimeFieldsOwner.fields {
+		box, n := new_comptime_box_pair(field.name)
+		values << field.name + box.me().with_arg[array] + n.str() + [2].map(h.with_arg[int])[0]
+	}
+	assert values == ['aa1q2', 'bb1q2']
+}
+
+fn test_index_named_as_a_type_in_comptime_loop() {
+	mut values := []string{}
+	$for field in ComptimeFieldsOwner.fields {
+		// The locals of a loop-dependent multi-return are not declared before the unroll.
+		box, rune := new_comptime_box_with_key(field.name)
+		values << field.name + box.me().with_arg[rune]
+	}
+	assert values == ['aa', 'bb']
 }
