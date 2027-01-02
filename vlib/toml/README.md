@@ -113,6 +113,7 @@ Partial tables preserve the existing defaults inside a present optional struct.
 When that optional field is `none`, a table initializes it from the struct's own defaults.
 
 When encoding a struct, `time.Time` fields become UTC date-times with nanosecond precision.
+Decoding reads a date-time back into a `time.Time`.
 Empty `toml.Date`, `toml.Time` and `toml.DateTime` fields are omitted. Empty array elements
 and map values of these types are omitted too, so later array elements move to lower indices.
 
