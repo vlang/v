@@ -92,6 +92,70 @@ fn test_plain_date_until_honors_largest() ! {
 	}
 }
 
+fn test_plain_date_until_month_over_long_spans() ! {
+	first := parse_plain_date('0001-01-01')!
+	last := parse_plain_date('2027-01-01')!
+	// This used to take minutes, because the cost was quadratic in the span.
+	expected := CalendarDuration{
+		months: 24312
+	}
+	assert first.until(last, .month)! == expected
+	assert last.until(first, .month)! == expected.negated()
+	assert first.to_plain_year_month()!.until(last.to_plain_year_month()!, .month)! == expected
+	days := first.until(last, .day)!
+	assert days.total(.month, first)! == 24312.0
+	assert days.balance(.month, first)! == expected
+}
+
+fn test_plain_date_until_month_from_month_ends() ! {
+	start := parse_plain_date('1624-01-31')!
+	for date, expected in {
+		'2024-02-28': CalendarDuration{
+			months: 4800
+			days:   28
+		}
+		'2024-02-29': CalendarDuration{
+			months: 4801
+		}
+		'2024-03-30': CalendarDuration{
+			months: 4801
+			days:   30
+		}
+		'2024-03-31': CalendarDuration{
+			months: 4802
+		}
+	} {
+		end := parse_plain_date(date)!
+		assert start.until(end, .month)! == expected, date
+		assert end.until(start, .month)! == expected.negated(), date
+	}
+}
+
+fn test_plain_date_until_month_with_years_of_13_months() ! {
+	// 19 Hebrew years have 235 months, and 7 of the years have 13 months.
+	hebrew := plain_date(DateFields{ year: 5700, month: 1, day: 30 }, .hebrew)!
+	hebrew_end := plain_date(DateFields{ year: 5795, month: 1, day: 30 }, .hebrew)!
+	assert hebrew.until(hebrew_end, .month)! == CalendarDuration{
+		months: 5 * 235
+	}
+	coptic := plain_date(DateFields{ year: 1500, month: 1, day: 30 }, .coptic)!
+	coptic_end := plain_date(DateFields{ year: 1700, month: 1, day: 30 }, .coptic)!
+	assert coptic.until(coptic_end, .month)! == CalendarDuration{
+		months: 200 * 13
+	}
+	// Each result must be the largest count of months that does not pass end.
+	for start in [hebrew, coptic, parse_plain_date('1950-01-31')!.with_calendar(.chinese)] {
+		for days in [383, 384, 385, 7000, 7001, 7029, 7030] {
+			end := start.add(CalendarDuration{ days: days })!
+			diff := start.until(end, .month)!
+			assert start.add(diff)! == end
+			assert end.until(start, .month)! == diff.negated()
+			next := start.add(CalendarDuration{ months: diff.months + 1 })!
+			assert next.iso_days > end.iso_days
+		}
+	}
+}
+
 fn test_plain_date_time_until_with_an_incomplete_last_day() ! {
 	start := parse_plain_date_time('2023-01-15T12:00:00')!
 	end := parse_plain_date_time('2023-02-15T06:00:00')!
