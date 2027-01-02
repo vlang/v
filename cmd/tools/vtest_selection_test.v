@@ -1,4 +1,5 @@
 import os
+import testing
 import v.cmdexec
 import v.pref
 
@@ -452,4 +453,68 @@ fn test_cache_does_not_record_constraint_skips() {
 	result := run_selection(['test', '--cache=${cache_dir}', 'constraints/multiwindow_test.v'])
 	assert_selection_summary(result, 0, '1 skipped, 1 total')
 	assert os.walk_ext(cache_dir, '.verdict').len == 0
+}
+
+// A pass is reused only under the same execution mode, however that mode is spelled.
+// Dry runs show what the cache would skip without building the test again.
+fn test_cache_is_not_shared_between_execution_modes() {
+	os.chdir(selection_root)!
+	names := ['VTEST_TIMEOUT', 'VTEST_RUN_TIMEOUT', 'VTEST_RETRY_TIMEOUT', 'VTEST_NO_BATCH',
+		'VTEST_BATCH_SIZE', 'VTEST_MODULE_BATCH_SIZE', 'VTEST_NOCACHE', 'VTEST_NO_SHARED_V3',
+		'VTEST_FAIL_FAST']
+	mut saved := map[string]string{}
+	for name in names {
+		if value := os.getenv_opt(name) {
+			saved[name] = value
+		}
+		os.unsetenv(name)
+	}
+	defer {
+		for name in names {
+			if name in saved {
+				os.setenv(name, saved[name], true)
+			} else {
+				os.unsetenv(name)
+			}
+		}
+	}
+	test_file := 'ordinary/pass_test.v'
+	cache_arg := '--cache=' + os.join_path(selection_root, 'mode verdicts')
+	first := run_selection(['test', cache_arg, test_file])
+	assert_selection_summary(first, 0, '1 passed, 1 total')
+	default_timeout := testing.default_test_timeout_s.str()
+	for reused, modes in {
+		'yes': [
+			[''],
+			['', '-timeout', default_timeout],
+			['VTEST_TIMEOUT=${default_timeout}'],
+			['VTEST_RUN_TIMEOUT=${default_timeout}'],
+			['VTEST_TIMEOUT=1', '-timeout', default_timeout],
+			['VTEST_NO_BATCH=0'],
+			['VTEST_FAIL_FAST=1'],
+		]
+		'no':  [
+			['', '-timeout', '1'],
+			['VTEST_TIMEOUT=1'],
+			['VTEST_RUN_TIMEOUT=1'],
+			['', '-retry-timeouts'],
+			['VTEST_RETRY_TIMEOUT=1'],
+			['VTEST_NO_BATCH=1'],
+		]
+	} {
+		for mode in modes {
+			name, value := mode[0].split_once('=') or { '', '' }
+			if name != '' {
+				os.setenv(name, value, true)
+			}
+			mut args := mode[1..].clone()
+			args << [cache_arg, test_file]
+			paths, notes := run_dry_selection(args)
+			if name != '' {
+				os.unsetenv(name)
+			}
+			expected := if reused == 'yes' { []string{} } else { [test_file] }
+			assert paths == expected, '${mode}: ${notes}'
+		}
+	}
 }

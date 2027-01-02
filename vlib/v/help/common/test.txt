@@ -62,11 +62,14 @@ skip for their OS suffix or `// vtest build:` line. Only the paths go to stdout;
 notes go to stderr. Stored results and the VTEST_FAILED_LIST file are not changed.
 
 `--cache` reuses passing results for unchanged V sources, compiler path,
-compiler version, flags and test-execution environment switches (batching,
-timeouts, retries, CI mode). `--cache=DIR` picks a directory instead of
+compiler version, flags, seed and execution mode: the timeout of a test, whether
+a timed out test is retried, batching and its sizes (VTEST_NO_BATCH,
+VTEST_BATCH_SIZE, VTEST_MODULE_BATCH_SIZE), VTEST_NOCACHE and
+VTEST_NO_SHARED_V3. `--cache=DIR` picks a directory instead of
 `v/test-verdicts` under the user cache directory. `--cache-refresh` removes
 matching results before the run and stores fresh passes. Change
-VTEST_CACHE_SALT when a test depends on other inputs that changed.
+VTEST_CACHE_SALT when a test depends on other inputs that changed, such as
+environment variables that it reads.
 
 If you give `-seed SEED`, seeded tests use that seed: a positive u64 fixes it,
 while `random` or `0` draws one seed for the whole session (VTEST_SEED sets it
