@@ -4050,6 +4050,24 @@ fn (mut tc TypeChecker) check_array_literal_element_types(id flat.NodeId, node f
 				}
 			}
 		}
+		child := tc.a.node(child_id)
+		child_unwrapped_id := tc.unwrap_paren_expr_id(child_id)
+		child_unwrapped := tc.a.node(child_unwrapped_id)
+		if child_unwrapped.kind == .enum_val && tc.enum_field_value_depth == 0 {
+			mut enum_expected := *unalias_type(elem_type)
+			if payload := contextual_payload_type(elem_type) {
+				enum_expected = unalias_type(payload)
+			}
+			if enum_expected !is Enum {
+				if enum_name_source_id := tc.resolve_enum_name(enum_expected.source_type_id()) {
+					enum_expected = tc.declared_enum_type(enum_name_source_id)
+				}
+			}
+			if enum_expected !is Enum {
+				tc.record_error_at(.assignment_mismatch, 'expected type is not an enum (`${tc.array_literal_elem_diagnostic_name(node, i, elem_type)}`)', child_unwrapped_id, child_unwrapped.pos)
+				continue
+			}
+		}
 		// The first element is first taken as it is: without a context the element
 		// type was taken from it, and resolving it against that type would retype it.
 		mut actual := if i == 0 {
@@ -4067,7 +4085,6 @@ fn (mut tc TypeChecker) check_array_literal_element_types(id flat.NodeId, node f
 		}
 		is_option_mismatch := (actual is OptionType) != (elem_type is OptionType)
 		is_pointer_mismatch := elem_type is Pointer && actual !is Pointer
-		child := tc.a.node(child_id)
 		if elem_type is OptionType && actual !is OptionType
 			&& tc.expr_compatible(child_id, actual, elem_type.base_type)
 			&& (i == 0 || child.kind in [.int_literal, .float_literal, .bool_literal, .char_literal,
@@ -7682,7 +7699,8 @@ fn (mut tc TypeChecker) check_in_expr(id flat.NodeId, node flat.Node) {
 	// Like `==` (see `check_infix`), an enum shorthand on the left takes its
 	// type from the right operand. Without this the shorthand keeps the `int`
 	// it synthesizes to without context and always mismatches an enum element.
-	if tc.a.node(value_id).kind == .enum_val {
+	value_enum_node := tc.a.node(tc.unwrap_paren_expr_id(value_id))
+	if value_enum_node.kind == .enum_val {
 		if container_type is Array || container_type is ArrayFixed {
 			element_type := if container_type is Array {
 				container_type.elem_type
@@ -7692,11 +7710,19 @@ fn (mut tc TypeChecker) check_in_expr(id flat.NodeId, node flat.Node) {
 			if unalias_type(element_type) is Enum {
 				value_type_raw = tc.resolve_expr(value_id, element_type)
 				value_type = unalias_type(value_type_raw)
+			} else if element_type !is Unknown && element_type !is Void
+				&& tc.enum_field_value_depth == 0 {
+				tc.record_error_at(.assignment_mismatch, 'expected type is not an enum (`${element_type.name()}`)', id, value_enum_node.pos)
+				return
 			}
 		} else if container_type is Map {
 			if unalias_type(container_type.key_type) is Enum {
 				value_type_raw = tc.resolve_expr(value_id, container_type.key_type)
 				value_type = unalias_type(value_type_raw)
+			} else if container_type.key_type !is Unknown && container_type.key_type !is Void
+				&& tc.enum_field_value_depth == 0 {
+				tc.record_error_at(.assignment_mismatch, 'expected type is not an enum (`${container_type.key_type.name()}`)', id, value_enum_node.pos)
+				return
 			}
 		}
 	}
@@ -9100,23 +9126,26 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 			rhs_enum_expected = lhs_clean.elem_type
 		}
 	}
-	if rhs_node.kind == .enum_val && lhs_node.kind != .enum_val {
+	lhs_enum_node := tc.a.node(tc.unwrap_paren_expr_id(lhs_id))
+	rhs_enum_node := tc.a.node(tc.unwrap_paren_expr_id(rhs_id))
+	if rhs_enum_node.kind == .enum_val && lhs_enum_node.kind != .enum_val {
 		if unalias_type(rhs_enum_expected) is Enum {
 			rhs_type = tc.resolve_expr(rhs_id, rhs_enum_expected)
 		} else if rhs_enum_expected !is Unknown && rhs_enum_expected !is Void
 			&& tc.enum_field_value_depth == 0 {
-			tc.record_error_at(.assignment_mismatch, 'expected type is not an enum (`${tc.diagnostic_expr_type_name(lhs_id, rhs_enum_expected)}`)', id, rhs_node.pos)
+			tc.record_error_at(.assignment_mismatch, 'expected type is not an enum (`${tc.diagnostic_expr_type_name(lhs_id, rhs_enum_expected)}`)', id, rhs_enum_node.pos)
 			tc.register_synth_type(id, builtin_void_type)
 			return
 		}
 	}
-	if lhs_node.kind == .enum_val && rhs_node.kind != .enum_val && unalias_type(rhs_type) !is Enum
-		&& rhs_type !is Unknown && rhs_type !is Void && tc.enum_field_value_depth == 0 {
-		tc.record_error_at(.assignment_mismatch, 'expected type is not an enum (`${tc.diagnostic_expr_type_name(rhs_id, rhs_type)}`)', id, lhs_node.pos)
+	if lhs_enum_node.kind == .enum_val && rhs_enum_node.kind != .enum_val
+		&& unalias_type(rhs_type) !is Enum && rhs_type !is Unknown && rhs_type !is Void
+		&& tc.enum_field_value_depth == 0 {
+		tc.record_error_at(.assignment_mismatch, 'expected type is not an enum (`${tc.diagnostic_expr_type_name(rhs_id, rhs_type)}`)', id, lhs_enum_node.pos)
 		tc.register_synth_type(id, builtin_void_type)
 		return
 	}
-	if lhs_node.kind == .enum_val && unalias_type(rhs_type) is Enum {
+	if lhs_enum_node.kind == .enum_val && unalias_type(rhs_type) is Enum {
 		lhs_type = tc.resolve_expr(lhs_id, rhs_type)
 	}
 	if node.op in [.eq, .ne] {

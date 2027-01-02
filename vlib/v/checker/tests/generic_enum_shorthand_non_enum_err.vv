@@ -1,0 +1,26 @@
+enum Color {
+	red
+	green
+}
+
+type MyColor = Color
+
+fn same_eq[T](a T) bool {
+	return a == .green
+}
+
+fn same_nope[T](a T) bool {
+	return a == .nope
+}
+
+fn has_in[T](a T) bool {
+	return a in [.green, .red]
+}
+
+fn main() {
+	_ = same_eq(1)
+	_ = same_nope('a')
+	_ = same_nope(Color.green)
+	_ = same_nope(MyColor(Color.green))
+	_ = has_in(1)
+}
