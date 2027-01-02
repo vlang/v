@@ -96,6 +96,10 @@ fn test_duplex_write_retry_survives_a_read_that_refuses_renegotiation() ! {
 			ret := C.mbedtls_ssl_renegotiate(&server.ssl)
 			assert ret == 0
 			time.sleep(100 * time.millisecond)
+			if !drain_first {
+				// The segment with the request can make the system send more of what waits.
+				next = write_until_stalled(mut d, records, next)!
+			}
 			step, _ := d.step(dummy.data, 1, false)!
 			if drain_first {
 				assert step == .read
