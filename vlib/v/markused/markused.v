@@ -6023,7 +6023,8 @@ fn enqueue_function_value_selectors_in_file(a &flat.FlatAst, collector CallColle
 			&& markused_is_top_level_stmt(child) {
 			continue
 		}
-		enqueue_function_value_selectors_in_node(a, collector, fn_decls, child_id, mut used, mut queue)
+		enqueue_function_value_selectors_in_node(a, &collector, fn_decls, child_id, mut used, mut
+			queue)
 	}
 }
 
@@ -6044,7 +6045,9 @@ fn markused_file_index_is_ascending(a &flat.FlatAst) bool {
 	return true
 }
 
-fn enqueue_function_value_selectors_in_node(a &flat.FlatAst, collector CallCollector, fn_decls map[string]FnDeclInfo, id flat.NodeId, mut used map[string]bool, mut queue []string) {
+// The walk visits every node of the declarations outside function bodies: it takes
+// the collector by reference instead of copying it per node.
+fn enqueue_function_value_selectors_in_node(a &flat.FlatAst, collector &CallCollector, fn_decls map[string]FnDeclInfo, id flat.NodeId, mut used map[string]bool, mut queue []string) {
 	if int(id) < 0 || int(id) >= a.nodes.len {
 		return
 	}
