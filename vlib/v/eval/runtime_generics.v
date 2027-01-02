@@ -72,8 +72,9 @@ fn (e &Eval) specialized_call_param_type_names(call &flat.Node, target FunctionD
 			continue
 		}
 		arg_index := i + if receiver_type != 0 { 0 } else { 1 }
-		if arg_index >= call.children_count { break }
-		comptime_infer_binding(param.typ, e.infer_expr_type_name(e.child(call, arg_index)), params, mut bindings)
+		actual_type := e.call_arg_inferred_type_name(call, arg_index)
+		if actual_type == 0 && arg_index >= call.children_count { break }
+		comptime_infer_binding(param.typ, actual_type, params, mut bindings)
 	}
 	mut types := []u32{}
 	for i in 0 .. decl.children_count {
@@ -150,8 +151,10 @@ fn (e &Eval) fn_value_call_return_type(call &flat.Node) ?u32 {
 	for child_id in e.children(decl) {
 		param := e.node(child_id)
 		if param.kind == .ident { continue }
-		if param.kind != .param || arg_index >= call.children_count { break }
-		comptime_infer_binding(param.typ, e.infer_expr_type_name(e.child(call, arg_index)), params, mut bindings)
+		if param.kind != .param { break }
+		actual_type := e.call_arg_inferred_type_name(call, arg_index)
+		if actual_type == 0 && arg_index >= call.children_count { break }
+		comptime_infer_binding(param.typ, actual_type, params, mut bindings)
 		arg_index++
 	}
 	return e.qualify_declared_type_name(fv.module_name, fv.file_name,
@@ -294,8 +297,11 @@ fn (e &Eval) inferred_method_type_args(node &flat.Node, receiver Value, receiver
 		if param.kind != .param { break }
 		if i == 0 {
 			comptime_infer_binding(param.typ, typ, params, mut bindings)
-		} else if i < node.children_count {
-			comptime_infer_binding(param.typ, e.infer_expr_type_name(e.child(node, i)), params, mut bindings)
+		} else {
+			actual_type := e.call_arg_inferred_type_name(node, i)
+			if actual_type != 0 {
+				comptime_infer_binding(param.typ, actual_type, params, mut bindings)
+			}
 		}
 	}
 	mut args := []u32{cap: explicit_params.len}
