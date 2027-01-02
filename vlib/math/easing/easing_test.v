@@ -244,3 +244,32 @@ fn test_easing_fn_accepts_any_easing() {
 	}
 	assert approx(sum, 5.0)
 }
+
+fn test_animate_edge_cases() {
+	assert easing.animate(easing.linear, 0.0, 100.0, -5).len == 0
+	assert easing.animate(easing.linear, 0.0, 100.0, 0).len == 0
+	single := easing.animate(easing.linear, 10.0, 50.0, 1)
+	assert single.len == 1
+	assert approx(single[0], 10.0)
+}
+
+fn test_animate_linear_and_curves() {
+	lin := easing.animate(easing.linear, 0.0, 10.0, 5)
+	assert lin.len == 5
+	for i, expected in [0.0, 2.5, 5.0, 7.5, 10.0] {
+		assert approx(lin[i], expected)
+	}
+
+	quad := easing.animate(easing.in_quad, 0.0, 100.0, 5)
+	assert quad.len == 5
+	for i, expected in [0.0, 6.25, 25.0, 56.25, 100.0] {
+		assert approx(quad[i], expected)
+	}
+
+	// Descending range (from > to)
+	desc := easing.animate(easing.out_quad, 100.0, 0.0, 3)
+	assert desc.len == 3
+	assert approx(desc[0], 100.0)
+	assert approx(desc[1], 25.0)
+	assert approx(desc[2], 0.0)
+}
