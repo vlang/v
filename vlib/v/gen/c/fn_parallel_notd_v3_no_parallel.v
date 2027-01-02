@@ -3542,6 +3542,31 @@ mut:
 	found   [4096]bool
 }
 
+// flat_cgen_cost_kinds holds, for every node kind, flat_cgen_node_cost in the low
+// four bits and flat_cgen_cost_kind_prelude when the prelude planning of
+// exact_flat_fn_gen_item_cost_and_prep tests that kind (label, lock, defer,
+// nested function, call). One table read replaces the cost switch, and a node
+// of any other kind skips that chain of tests.
+const flat_cgen_cost_kind_cost_mask = u8(15)
+const flat_cgen_cost_kind_prelude = u8(16)
+
+const flat_cgen_cost_kinds = flat_cgen_cost_kind_table()
+
+fn flat_cgen_cost_kind_table() [256]u8 {
+	mut table := [256]u8{}
+	for i in 0 .. 256 {
+		// Every byte value gets an entry, so the table is read without a range
+		// check; values past the last kind never occur in a node.
+		kind := unsafe { flat.NodeKind(u8(i)) }
+		mut entry := u8(flat_cgen_node_cost(kind))
+		if kind in [.label_stmt, .lock_expr, .defer_stmt, .fn_decl, .c_fn_decl, .fn_literal, .call] {
+			entry |= flat_cgen_cost_kind_prelude
+		}
+		table[i] = entry
+	}
+	return table
+}
+
 // exact_flat_fn_gen_item_cost_and_prep is exact_flat_fn_gen_item_cost plus the
 // candidate collection of the former serial fused prep walk: distinct type
 // texts and distinct cached expression types, in encounter order. All FlatGen
@@ -3564,6 +3589,9 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 	// outside the checked range has a type only if it is a call, so the lookup
 	// below is skipped for every other such node (most nodes of a transformed body).
 	sparse_has_values := tc.sparse_expr_type_values.len != 0
+	check_sparse := tc.parallel_check_sparse
+	check_lo := tc.check_range_lo
+	check_hi := tc.check_range_hi
 	// `stack` is a reusable buffer: `top` is the live depth, entries below the
 	// array length are overwritten in place and only a deeper tree appends, so no
 	// per-node push/pop bookkeeping runs. The visiting order is unchanged.
@@ -3582,11 +3610,17 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 			continue
 		}
 		node := unsafe { &a.nodes[idx] }
-		cost += flat_cgen_node_cost(node.kind)
+		kind_entry := flat_cgen_cost_kinds[u8(node.kind)]
+		cost += int(kind_entry & flat_cgen_cost_kind_cost_mask)
 		// The stack holds pending siblings. After a nested function or function
 		// defer, ignore calls and defers until those siblings resume. Labels
 		// need the complete lock stack, even inside suppressed subtrees.
-		if node.kind in [.label_stmt, .lock_expr] {
+		if kind_entry & flat_cgen_cost_kind_prelude == 0 {
+			// No kind tested below: the node can only end a suppressed subtree.
+			if top < suppressed_depth {
+				suppressed_depth = -1
+			}
+		} else if node.kind in [.label_stmt, .lock_expr] {
 			full_scan = true
 		} else if top < suppressed_depth || suppressed_depth < 0 {
 			suppressed_depth = -1
@@ -3640,7 +3674,7 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 		}
 		// Most nodes have no cached type or share a canonical leaf. Keep those
 		// paths out of the optional return and name lookup for resolved calls.
-		sparse := tc.parallel_check_sparse && (idx < tc.check_range_lo || idx > tc.check_range_hi)
+		sparse := check_sparse && (idx < check_lo || idx > check_hi)
 		if !sparse && idx < dense_end && tc.expr_type_set[idx] {
 			typ := tc.expr_type_values[idx]
 			slot := int((u64(voidptr(typ)) >> 4) & 4095)
