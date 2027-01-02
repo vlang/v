@@ -22,6 +22,8 @@ pub:
 	// A signature file of a declaration that this build leaves out, as in
 	// `impl_d_flag.v`. It only describes functions no other source declares.
 	is_inactive bool
+	// The module has other files that are not among the sources.
+	is_partial bool
 	// Errors of V's type checker in this file. A function that contains one is
 	// skipped, and so is what depends on its body.
 	type_errors []SourceError
@@ -518,6 +520,14 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 		}
 	}
 	g.collect_structs(false, attributes)!
+	if selection.only == '' {
+		// For one function, the goals of the others that write a field are not checked.
+		mut partial := map[string]bool{}
+		for input in sources {
+			if input.is_partial { partial[modules[input.file]] = true }
+		}
+		g.mark_nonnegative_fields(partial)
+	}
 	c_decls := g.standard_c_decls()
 	// The compiler accepts one declaration per target-specific file of a family,
 	// such as `bits.v` and `bits.c.v`. Verify each declaration separately; a
