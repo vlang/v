@@ -1196,3 +1196,19 @@ fn test_vup_says_whether_tcc_changed() ! {
 	assert unknown.exit_code == 0, unknown.output
 	assert os.read_file(log)!.contains('v wipe-cache\n')
 }
+
+fn test_vup_asks_to_install_a_missing_git() ! {
+	$if windows {
+		// The tools of this fixture are shell scripts.
+		return
+	}
+	root, home, tool, bin_dir := vup_report_fixture()!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.rm(os.join_path(bin_dir, 'git'))!
+	result := run_vup(root, home, tool, bin_dir)!
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('Install git, then run `v up` again.'), result.output
+	assert !result.output.contains('Failed git command'), result.output
+}
