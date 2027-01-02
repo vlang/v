@@ -70,3 +70,45 @@ fn test_omit_empty_temporal_values_in_collections() {
 	assert doc.value('days[2]') == toml.null
 	assert doc.value('by_name.empty') == toml.null
 }
+
+struct NativeTimes {
+	time.Time
+	stamp    time.Time
+	optional ?time.Time
+	history  []time.Time
+	weeks    [][]time.Time
+	by_name  map[string]time.Time
+}
+
+fn test_decode_native_time() {
+	a := time.unix(1700000000)
+	b := time.unix_nanosecond(0, 123456789)
+	times := NativeTimes{
+		Time:     b
+		stamp:    a
+		optional: b
+		history:  [a, b]
+		weeks:    [[a], [b, a]]
+		by_name:  {
+			'a': a
+			'b': b
+		}
+	}
+	assert toml.decode[NativeTimes](toml.encode(times))! == times
+}
+
+struct TimeWithDefault {
+	stamp   time.Time = time.unix(5)
+	history []time.Time
+}
+
+fn test_decode_native_time_from_other_values() {
+	offset := toml.decode[TimeWithDefault]('stamp = 2023-11-15T00:13:20+02:00')!
+	assert offset.stamp.unix() == 1700000000
+	space := toml.decode[TimeWithDefault]('stamp = 2023-11-14 22:13:20Z')!
+	assert space.stamp.unix() == 1700000000
+	// Only a date-time fits. A field keeps its default, and an element is skipped.
+	other := toml.decode[TimeWithDefault]('stamp = "soon"\nhistory = ["x", 2023-11-14T22:13:20Z]')!
+	assert other.stamp.unix() == 5
+	assert other.history == [time.unix(1700000000)]
+}

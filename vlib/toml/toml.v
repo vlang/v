@@ -57,12 +57,12 @@ fn decode_struct[T](doc Any, mut typ T) {
 				field_name = attr.arg
 			}
 		}
-		$if field.is_embed && field.typ !is DateTime && field.typ !is Date && field.typ !is Time {
+		$if field.is_embed && field.typ !is DateTime && field.typ !is Date && field.typ !is Time && field.typ !is time.Time {
 			// Embedding is a V concept, TOML has no equivalent: the fields of an
 			// embedded struct live at the same level as the fields of the embedding
 			// struct. A table named after the embedded field is accepted as well,
-			// and takes precedence when present. Embedded `DateTime`, `Date` and
-			// `Time` are TOML scalars, so they are decoded below like other fields.
+			// and takes precedence when present. Embedded `DateTime`, `Date`, `Time`
+			// and `time.Time` are TOML scalars, so they are decoded below like other fields.
 			if !skip {
 				mut embedded := typ.$(field.name)
 				value := field_value(doc, field_name)
@@ -138,6 +138,10 @@ fn decode_struct[T](doc Any, mut typ T) {
 					typ.$(field.name) = value.date()
 				} $else $if field.typ is Time {
 					typ.$(field.name) = value.time()
+				} $else $if field.typ is time.Time {
+					if t := to_native_time(value) {
+						typ.$(field.name) = t
+					}
 				} $else $if field.typ is Any {
 					typ.$(field.name) = value
 				} $else $if field.is_array {
@@ -212,6 +216,10 @@ fn decode_option[T](mut val ?T, value Any) {
 		val = value.date()
 	} $else $if T is Time {
 		val = value.time()
+	} $else $if T is time.Time {
+		if t := to_native_time(value) {
+			val = t
+		}
 	} $else $if T is Any {
 		val = value
 	} $else $if T is $enum {
@@ -234,6 +242,15 @@ fn decode_option_array[T](current ?T, value Any) ?T {
 		return arr
 	}
 	return current
+}
+
+// to_native_time converts a TOML date-time to a `time.Time`. Other values do not
+// fit the type.
+fn to_native_time(value Any) ?time.Time {
+	if value is DateTime {
+		return time.parse_rfc3339(value.datetime) or { return none }
+	}
+	return none
 }
 
 // to_narrow_int converts `value` to the narrow integer type `T` and reports
@@ -405,6 +422,14 @@ fn decode_array[T](current []T, values []Any) []T {
 		return values.map(it.date())
 	} $else $if T is Time {
 		return values.map(it.time())
+	} $else $if T is time.Time {
+		mut times := []T{cap: values.len}
+		for value in values {
+			if t := to_native_time(value) {
+				times << t
+			}
+		}
+		return times
 	} $else $if T is Any {
 		return values
 	} $else $if T is $enum {
@@ -470,6 +495,10 @@ fn decode_map[K, T](current map[K]T, values map[string]Any) map[K]T {
 			decoded[key] = value.date()
 		} $else $if T is Time {
 			decoded[key] = value.time()
+		} $else $if T is time.Time {
+			if t := to_native_time(value) {
+				decoded[key] = t
+			}
 		} $else $if T is Any {
 			decoded[key] = value
 		} $else $if T is $enum {
