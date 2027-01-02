@@ -6574,6 +6574,9 @@ fn (mut tc TypeChecker) ownership_return_prescan_fn_state_count(name string) int
 	if st.fresh_string_returns[name] {
 		n++
 	}
+	if st.fresh_string_returns[ownership_delegate_key(name, '')] {
+		n++
+	}
 	if st.option_string_returns[name] {
 		n++
 	}
@@ -10024,6 +10027,9 @@ fn (mut tc TypeChecker) ownership_prescan_returns_in(fn_name string, id flat.Nod
 				tc.ownership_state().mark_fn_return_owned(fn_name)
 				tc.ownership_add_fn_return_slot(fn_name, i)
 				continue
+			}
+			if node.children_count == 1 {
+				tc.ownership_note_delegate(fn_name, expr_id, local_types)
 			}
 			tc.ownership_prescan_return_param_sources(fn_name, expr_id, i, param_names, local_types)
 			tc.ownership_prescan_return_aggregate_literal_descendants(fn_name, i, '', expr_id, param_names, mut owned_locals, mut local_types)
@@ -24884,7 +24890,7 @@ fn (mut tc TypeChecker) ownership_interface_method_returns_owned(fn_name string)
 	for name in names {
 		tc.ownership_record_return_dependency(name)
 	}
-	return tc.ownership_methods_return_owned(names)
+	return tc.ownership_methods_return_owned(fn_name, names)
 }
 
 // ownership_interface_method_impls gives the method of each implementation of an interface
@@ -24914,13 +24920,55 @@ fn (tc &TypeChecker) ownership_interface_method_impls(fn_name string) []string {
 // ownership_interface_method_returns_new_value is ownership_interface_method_returns_owned after
 // the check, when the results of all functions are known.
 pub fn (tc &TypeChecker) ownership_interface_method_returns_new_value(fn_name string) bool {
-	return tc.ownership_methods_return_owned(tc.ownership_interface_method_impls(fn_name))
+	return tc.ownership_methods_return_owned(fn_name, tc.ownership_interface_method_impls(fn_name))
 }
 
-fn (tc &TypeChecker) ownership_methods_return_owned(names []string) bool {
-	// A method that returns only literals and new strings has nothing of its receiver.
-	return names.len > 0
-		&& names.all(it in tc.ownership.ownership_fns || tc.ownership.fresh_string_returns[it])
+// ownership_methods_return_owned reports whether all methods in `names`, the implementations of
+// the interface method `fn_name`, return new values.
+fn (tc &TypeChecker) ownership_methods_return_owned(fn_name string, names []string) bool {
+	st := tc.ownership
+	mut has_owner := false
+	for name in names {
+		// A method that returns only literals and new strings has nothing of its receiver.
+		if name in st.ownership_fns || st.fresh_string_returns[name] {
+			has_owner = true
+			continue
+		}
+		// A method that passes on the result of `fn_name`, or of the method of another
+		// implementation, returns what the other methods return.
+		if !st.fresh_string_returns[ownership_delegate_key(name, fn_name)]
+			&& !names.any(st.fresh_string_returns[ownership_delegate_key(name, it)]) {
+			return false
+		}
+	}
+	return has_owner
+}
+
+// ownership_delegate_key is the key in fresh_string_returns of a method `name` that returns the
+// result of the method `source`. An empty `source` stands for any of them.
+fn ownership_delegate_key(name string, source string) string {
+	return '${name}\x01${source}'
+}
+
+// ownership_note_delegate records that `fn_name` returns the result of a method with its own
+// name, as in `fn (p Plan) columns() []string { return p.op.columns() }`.
+fn (mut tc TypeChecker) ownership_note_delegate(fn_name string, expr_id flat.NodeId, local_types map[string]Type) {
+	if !tc.autofree_mode || !fn_name.contains('.') { return }
+	mut call_id := tc.ownership_unwrap_expr(expr_id)
+	if tc.valid_node_id(call_id) && tc.a.node(call_id).kind == .or_expr
+		&& tc.a.node(call_id).value in ['!', '?'] && tc.a.node(call_id).children_count > 0 {
+		call_id = tc.a.child(tc.a.node(call_id), 0)
+	}
+	if !tc.valid_node_id(call_id) || tc.a.node(call_id).kind != .call { return }
+	callee := tc.a.child_node(tc.a.node(call_id), 0)
+	if callee.kind != .selector || callee.value != fn_name.all_after_last('.') { return }
+	info := tc.ownership_prescan_call_info(*tc.a.node(call_id), local_types) or { return }
+	mut st := tc.ownership_state()
+	key := ownership_delegate_key(fn_name, info.name)
+	if st.fresh_string_returns[key] { return }
+	st.own_summaries()
+	st.fresh_string_returns[key] = true
+	st.fresh_string_returns[ownership_delegate_key(fn_name, '')] = true
 }
 
 fn (mut tc TypeChecker) ownership_mark_from_array_element_method(lhs_name string, node flat.Node, pos flat.NodeId) bool {
