@@ -11625,68 +11625,109 @@ fn (mut t Transformer) clone_generic_root(node Node, args_ids []u32) NodeId {
 	t.generic_typeof_smartcasts = []SmartcastContext{}
 	cloned := t.clone_generic_node_from(flat.empty_node, node, args_ids, true, 0)
 	t.generic_typeof_smartcasts = outer_smartcasts
-	t.note_generic_result_copies(cloned)
+	t.note_generic_result_copies(cloned, node)
 	return cloned
 }
 
-// note_generic_result_copies makes each read of a parameter that the instance `fn_id`
-// returns as its `!T` a copy, as in `return x[0]`, `return x[0]!` or `return x.field`. The
-// caller owns the value of every `!T`, but the check of the generic body doesn't know `T`,
-// so it can't decide this. A returned local that is bound to such a read gets its copy there:
-// a later statement can free the element, as `delete_last()` does in a `pop` method.
-fn (mut t Transformer) note_generic_result_copies(fn_id NodeId) {
-	if isnil(t.tc) || !t.valid_node_id(fn_id) { return }
+// note_generic_result_copies makes each read of a parameter that the generic instance `fn_id`
+// returns a copy, as in `return x[0]`, `return x[0]!` or `return x.field`, if the type of the
+// result makes the caller its owner. The check of the generic body doesn't know
+// `T`, so it can't decide this. A returned local that is bound to such a read, or gets it from an
+// assignment, gets its copy there: a later statement can free the element, as `delete_last()`
+// does in a `pop` method. A read can also go through a local, as in `list := x.list`. When a local may
+// outlive a removed element, copy the other returned reads too so every path transfers ownership.
+fn (mut t Transformer) note_generic_result_copies(fn_id NodeId, decl Node) {
+	if isnil(t.tc) || !t.tc.autofree_mode || !t.valid_node_id(fn_id) { return }
 	node := t.node_value(fn_id)
-	if node.kind != .fn_decl || !has_shape(t.normalize_type_alias(node.typ), .result_type) {
+	if node.kind != .fn_decl || node.typ == 0 { return }
+	removed := t.tc.ownership_generic_returns_removed_value(decl)
+	if !removed && !t.tc.ownership_type_result_is_owned(t.tc.parse_type(node.typ)) {
 		return
 	}
-	mut params := map[string]bool{}
+	mut roots := map[string]bool{}
 	mut returned := []NodeId{}
-	mut decls := []NodeId{}
+	mut stores := []NodeId{}
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		if !t.valid_node_id(child_id) { continue }
 		child := t.node_value(child_id)
 		if child.kind == .param {
-			params[child.value_text()] = true
+			roots[child.value_text()] = true
 		} else {
-			t.collect_returns_and_decls(child_id, mut returned, mut decls)
+			t.collect_returns_and_stores(child_id, mut returned, mut stores)
 		}
 	}
 	mut locals := map[string]bool{}
 	for value_id in returned {
 		value := t.node_value(value_id)
-		if value.kind == .ident {
+		if value.kind != .ident { continue }
+		if removed && value.value_text() in roots {
+			t.tc.note_generated_result_copy(value_id)
+		} else {
 			locals[value.value_text()] = true
-		} else if t.generic_result_read_root(value_id) in params {
+		}
+	}
+	for store_id in stores {
+		store := t.node_value(store_id)
+		local := t.child_value(store, 0)
+		read_id := t.generic_result_read_source(t.child(store, 1))
+		if store.kind == .decl_assign && local.kind == .ident
+			&& t.generic_result_read_root(read_id) in roots
+			&& !t.tc.generated_projection_index_needs_clone(read_id) {
+			roots[local.value_text()] = true
+		}
+	}
+	for value_id in returned {
+		if t.generic_result_read_root(value_id) in roots {
 			t.tc.note_generated_result_copy(value_id)
 		}
 	}
-	for decl_id in decls {
-		decl := t.node_value(decl_id)
-		local := t.child_value(decl, 0)
-		read_id := t.generic_result_read_source(t.child(decl, 1))
+	for store_id in stores {
+		store := t.node_value(store_id)
+		local := t.child_value(store, 0)
+		read_id := t.generic_result_read_source(t.child(store, 1))
 		if local.kind == .ident && local.value_text() in locals
-			&& t.generic_result_read_root(read_id) in params {
+			&& t.generic_result_read_root(read_id) in roots {
 			t.tc.note_generated_result_copy(read_id)
 		}
 	}
 }
 
-// collect_returns_and_decls adds the value of each `return value` and each `name := value`
-// below `id` that belong to the same function.
-fn (t &Transformer) collect_returns_and_decls(id NodeId, mut returned []NodeId, mut decls []NodeId) {
+// collect_returns_and_stores adds the value of each `return value`, and each `name := value` and
+// `name = value` below `id` that belong to the same function.
+fn (t &Transformer) collect_returns_and_stores(id NodeId, mut returned []NodeId, mut stores []NodeId) {
 	if !t.valid_node_id(id) { return }
 	node := t.node_value(id)
 	if node.kind in [.fn_literal, .lambda_expr] { return }
 	if node.kind == .return_stmt && node.children_count == 1 {
-		value_id := t.generic_result_read_source(t.first_child(node))
-		if t.valid_node_id(value_id) { returned << value_id }
+		t.collect_result_values(t.first_child(node), mut returned)
 	} else if node.kind == .decl_assign && node.children_count == 2 {
-		if t.valid_node_id(t.first_child(node)) { decls << id }
+		if t.valid_node_id(t.first_child(node)) { stores << id }
+	} else if node.kind == .assign && node.op == .assign && node.children_count == 2 {
+		if t.valid_node_id(t.first_child(node)) { stores << id }
 	}
 	for i in 0 .. node.children_count {
-		t.collect_returns_and_decls(t.child(node, i), mut returned, mut decls)
+		t.collect_returns_and_stores(t.child(node, i), mut returned, mut stores)
+	}
+}
+
+// collect_result_values adds the value `id`, or the last value of an `unsafe` block and of each
+// branch of an `if` or a `match`.
+fn (t &Transformer) collect_result_values(id NodeId, mut values []NodeId) {
+	value_id := t.generic_result_read_source(id)
+	if !t.valid_node_id(value_id) { return }
+	node := t.node_value(value_id)
+	first := match node.kind {
+		.if_expr, .match_stmt { 1 }
+		.block, .match_branch, .expr_stmt { int(node.children_count) - 1 }
+		else { -1 }
+	}
+	if first < 0 {
+		values << value_id
+		return
+	}
+	for i in first .. node.children_count {
+		t.collect_result_values(t.child(node, i), mut values)
 	}
 }
 

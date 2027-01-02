@@ -211,6 +211,7 @@ struct OwnershipCheckedArg {
 	struct_type u32
 	// is_aggregate is true for a struct or sum type argument of a generic parameter.
 	is_aggregate bool
+	call         int // the call that gets the argument
 }
 
 // ownership_prepare_temporaries records source-level proofs before lowering rewrites calls
@@ -298,6 +299,8 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 		if key in tc.ownership.temporary_generic_results { continue }
 		independent, _ := tc.ownership_return_storage(flat.NodeId(decl.idx), typ, []flat.NodeId{})
 		tc.ownership.temporary_generic_results[key] = independent
+			|| (tc.ownership_default_clone_missing_method(sum_escape_success_type(result)) == none
+				&& tc.ownership_generic_returns_removed_value(tc.a.nodes[decl.idx]))
 	}
 	// The checker decided from the source body of each free() whether a struct is cloned
 	// structurally. Lowering rewrites those bodies, so later queries must get the same
@@ -317,14 +320,14 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 	mut generic_args := OwnershipGenericArgState{}
 	for id, arg in tc.ownership.autofree_checked_args {
 		if arg.is_aggregate {
-			if tc.ownership_generic_arg_is_copied(arg.decl, arg.param, mut generic_args) {
+			if tc.ownership_generic_arg_is_copied(arg, mut generic_args) {
 				tc.ownership.borrowed_projection_actions[id] = .clone_value
 			}
 			continue
 		}
 		key := (u64(arg.decl) << 32) | u64(u32(arg.param))
 		if key !in only_read {
-			only_read[key] = tc.ownership_checked_param_is_read(arg)
+			only_read[key] = tc.ownership_checked_param_is_read(arg, mut generic_args)
 		}
 		if !only_read[key] {
 			tc.ownership.borrowed_projection_actions[id] = .clone_value
@@ -336,7 +339,7 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 	tc.ownership_prepare_swaps(swap_candidates)
 }
 
-fn (tc &TypeChecker) ownership_checked_param_is_read(arg OwnershipCheckedArg) bool {
+fn (tc &TypeChecker) ownership_checked_param_is_read(arg OwnershipCheckedArg, mut generic_args OwnershipGenericArgState) bool {
 	fn_node := tc.a.node(flat.NodeId(arg.decl))
 	mut current := 0
 	mut variadic := ''
@@ -351,6 +354,9 @@ fn (tc &TypeChecker) ownership_checked_param_is_read(arg OwnershipCheckedArg) bo
 					&& !tc.type_text_has_generic_placeholder(child.typ)
 					&& tc.ownership_decl_parameter_does_not_escape(flat.NodeId(arg.decl),
 						arg.param, tc.parse_type(arg.struct_type), OwnershipBorrowWalk{})
+			}
+			if child.typ == fn_node.typ && tc.ownership_generic_returns_removed_value(*fn_node) {
+				return !tc.ownership_generic_arg_is_copied(arg, mut generic_args)
 			}
 			if !flat.source_type_name(child.typ).starts_with('...') {
 				return tc.ownership_decl_parameter_does_not_escape(flat.NodeId(arg.decl),

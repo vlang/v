@@ -29,28 +29,34 @@ mut:
 struct OwnershipGenericArgFact {
 	stored   bool // the callee may keep the argument, or a part of it, after the call
 	returned bool // the result may be the argument, or a part of it
+	// returned_whole is true if the result may be something other than a read such as `x.field`
+	// or `x[0]`, which an instance copies if its caller owns the result.
+	returned_whole bool
 }
 
 // OwnershipGenericArgScan is the scan of one body for one parameter.
 struct OwnershipGenericArgScan {
 mut:
 	names      map[string]bool // the parameter and the locals that may share its storage
+	reads      map[string]bool // the locals of `names` that are only bound to a read of a parameter
 	stored     bool
 	returned   bool
+	whole      bool
+	params     []string
 	mut_params []string // the `mut x T` parameters, which take a copy (see copy_generic_mut_params)
 }
 
-// ownership_generic_arg_is_copied reports whether an argument of the generic parameter
-// `param` of `decl` needs a copy: the callee may store or return it, or a part of it. The body
-// of a generic function has no ownership checks, so it stores a `T` without a copy. Any other
-// callee copies what it keeps.
-fn (tc &TypeChecker) ownership_generic_arg_is_copied(decl int, param int, mut state OwnershipGenericArgState) bool {
-	key := ownership_generic_arg_key(decl, param)
+// ownership_generic_arg_is_copied reports whether `arg`, an argument of a generic parameter,
+// needs a copy: the callee may store or return it, or a part of it. The body of a generic
+// function has no ownership checks, so it stores a `T` without a copy. Any other callee copies
+// what it keeps. The instance also copies a part that it returns, if the caller owns the result.
+fn (tc &TypeChecker) ownership_generic_arg_is_copied(arg OwnershipCheckedArg, mut state OwnershipGenericArgState) bool {
+	key := ownership_generic_arg_key(arg.decl, arg.param)
 	if !state.done[key] {
 		for {
 			state.changed = false
 			state.visited = map[u64]bool{}
-			tc.ownership_generic_arg_fact(decl, param, mut state)
+			tc.ownership_generic_arg_fact(arg.decl, arg.param, mut state)
 			if !state.changed { break }
 		}
 		for visited, _ in state.visited {
@@ -58,7 +64,13 @@ fn (tc &TypeChecker) ownership_generic_arg_is_copied(decl int, param int, mut st
 		}
 	}
 	fact := state.facts[key]
-	return fact.stored || fact.returned
+	if fact.stored || !fact.returned { return fact.stored }
+	// A pop with a fallback copies only the selected return. A caller-side copy
+	// would leak whenever the function returns the removed element instead.
+	if tc.ownership_generic_returns_removed_value(tc.a.nodes[arg.decl]) { return false }
+	if fact.returned_whole { return true }
+	result := tc.cached_expr_type(flat.NodeId(arg.call)) or { return true }
+	return !tc.ownership_generic_result_is_copied(result)
 }
 
 fn ownership_generic_arg_key(decl int, param int) u64 {
@@ -71,11 +83,13 @@ fn (tc &TypeChecker) ownership_generic_arg_fact(decl int, param int, mut state O
 	state.visited[key] = true
 	fn_node := tc.a.node(flat.NodeId(decl))
 	mut name := ''
+	mut params := []string{}
 	mut mut_params := []string{}
 	mut current := 0
 	for i in 0 .. fn_node.children_count {
 		child := tc.a.child_node(fn_node, i)
 		if child.kind != .param { continue }
+		params << child.value
 		if tc.ownership_param_is_generic_mut_value(child) { mut_params << child.value }
 		if current == param { name = child.value }
 		current++
@@ -87,6 +101,8 @@ fn (tc &TypeChecker) ownership_generic_arg_fact(decl int, param int, mut state O
 		}
 		stored:     old.stored || name == ''
 		returned:   old.returned
+		whole:      old.returned_whole
+		params:     params
 		mut_params: mut_params
 	}
 	for i in 0 .. fn_node.children_count {
@@ -97,12 +113,15 @@ fn (tc &TypeChecker) ownership_generic_arg_fact(decl int, param int, mut state O
 	}
 	if tc.ownership_generic_result_shares_nothing(tc.parse_type(fn_node.typ)) {
 		scan.returned = false
+		scan.whole = false
 	}
-	if scan.stored != old.stored || scan.returned != old.returned {
+	if scan.stored != old.stored || scan.returned != old.returned
+		|| scan.whole != old.returned_whole {
 		state.changed = true
 		state.facts[key] = OwnershipGenericArgFact{
-			stored:   scan.stored
-			returned: scan.returned
+			stored:         scan.stored
+			returned:       scan.returned
+			returned_whole: scan.whole
 		}
 	}
 	return state.facts[key]
@@ -146,7 +165,12 @@ fn (tc &TypeChecker) ownership_generic_arg_scan(id flat.NodeId, mut scan Ownersh
 				}
 				local := tc.a.child_node(node, 0)
 				if node.children_count == 2 && node.value != 'static' && local.kind == .ident {
+					scan.reads[local.value] = tc.ownership_generic_reads_parameter(tc.a.child(node, i), scan)
+						&& (local.value !in scan.names || scan.reads[local.value])
 					scan.names[local.value] = true
+					if scan.reads[local.value] && !tc.generated_projection_index_needs_clone(tc.a.child(node, i)) {
+						scan.params << local.value
+					}
 				} else {
 					scan.stored = true
 				}
@@ -158,7 +182,10 @@ fn (tc &TypeChecker) ownership_generic_arg_scan(id flat.NodeId, mut scan Ownersh
 				if tc.ownership_generic_arg_scan(tc.a.child(node, i), mut scan, mut state) && i == 2 {
 					for j in 0 .. 2 {
 						variable := tc.a.child_node(node, j)
-						if variable.kind == .ident { scan.names[variable.value] = true }
+						if variable.kind == .ident {
+							scan.names[variable.value] = true
+							scan.reads[variable.value] = false
+						}
 					}
 				}
 			}
@@ -173,6 +200,10 @@ fn (tc &TypeChecker) ownership_generic_arg_scan(id flat.NodeId, mut scan Ownersh
 		match node.kind {
 			.return_stmt {
 				scan.returned = true
+				if node.children_count != 1
+					|| tc.ownership_generic_returns_whole(tc.a.child(node, i), mut scan, mut state) {
+					scan.whole = true
+				}
 			}
 			.field_init, .array_literal, .array_init, .map_init, .struct_init, .assoc {
 				scan.stored = true
@@ -218,6 +249,61 @@ fn (tc &TypeChecker) ownership_generic_arg_scan(id flat.NodeId, mut scan Ownersh
 		}
 	}
 	return shares
+}
+
+// ownership_generic_returns_whole reports whether the returned value `id` may share storage with
+// the scanned parameter, except by a read that the instance copies. It follows the same branches
+// as collect_result_values.
+fn (tc &TypeChecker) ownership_generic_returns_whole(id flat.NodeId, mut scan OwnershipGenericArgScan, mut state OwnershipGenericArgState) bool {
+	value_id := tc.ownership_generic_read_source(id)
+	if !tc.valid_node_id(value_id) { return true }
+	node := tc.a.node(value_id)
+	first := match node.kind {
+		.if_expr, .match_stmt { 1 }
+		.block, .match_branch, .expr_stmt { int(node.children_count) - 1 }
+		else { -1 }
+	}
+	if first < 0 {
+		return tc.ownership_generic_arg_scan(id, mut scan, mut state)
+			&& !(node.kind == .ident && scan.reads[node.value])
+			&& !tc.ownership_generic_reads_parameter(id, scan)
+	}
+	for i in first .. node.children_count {
+		if tc.ownership_generic_returns_whole(tc.a.child(node, i), mut scan, mut state) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_generic_reads_parameter reports a field or an element read of a parameter, such as
+// `x.names[0]` or `x[0]!`.
+fn (tc &TypeChecker) ownership_generic_reads_parameter(id flat.NodeId, scan OwnershipGenericArgScan) bool {
+	mut cur := tc.ownership_generic_read_source(id)
+	mut reads := false
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .ident { return reads && node.value in scan.params }
+		is_read := node.kind == .selector || (node.kind == .index && node.value != 'range')
+		if (!is_read && node.kind != .paren) || node.children_count == 0 { return false }
+		reads = reads || is_read
+		cur = tc.a.child(node, 0)
+	}
+	return false
+}
+
+fn (tc &TypeChecker) ownership_generic_read_source(id flat.NodeId) flat.NodeId {
+	mut cur := id
+	mut handled := false
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.children_count == 0 || (node.kind != .paren && (handled || node.kind != .or_expr)) {
+			break
+		}
+		handled = handled || node.kind == .or_expr
+		cur = tc.a.child(node, 0)
+	}
+	return cur
 }
 
 fn (tc &TypeChecker) ownership_generic_arg_scan_call(id flat.NodeId, mut scan OwnershipGenericArgScan, mut state OwnershipGenericArgState) bool {
@@ -358,4 +444,150 @@ pub fn (tc &TypeChecker) ownership_type_can_be_copied_in_generic(typ Type) bool 
 	clean := unalias_type(typ)
 	return (clean is Struct || clean is SumType)
 		&& tc.ownership_autofree_value_can_be_copied(flat.empty_node, typ)
+}
+
+// OwnershipGenericReturnScan holds the returned values of a generic function and what it stores
+// in its locals.
+struct OwnershipGenericReturnScan {
+mut:
+	params         []string
+	mutable_params []string
+	fallbacks      []string
+	returned       []flat.NodeId
+	stores         []flat.NodeId
+	others         map[string]bool // the names that also get another value, such as a loop variable
+	changed        map[string]bool // the names whose value a call or an assignment can change
+}
+
+// ownership_generic_returns_removed_value reports whether a returned local can outlive its
+// source after a mutation. Every other successful return must also be a read the instance
+// can copy, so the caller can release the result regardless of which branch ran.
+pub fn (tc &TypeChecker) ownership_generic_returns_removed_value(fn_node flat.Node) bool {
+	if !tc.type_text_has_generic_placeholder(fn_node.typ) { return false }
+	mut scan := tc.ownership_generic_scan_body(fn_node)
+	mut reads := OwnershipGenericArgScan{
+		params: scan.params
+	}
+	if scan.returned.len == 0 || scan.mutable_params.len == 0 { return false }
+	mut removed := map[string]bool{}
+	mut locals := map[string]bool{}
+	for id in scan.stores {
+		node := tc.a.node(id)
+		local := tc.a.child_node(node, 0)
+		value_id := tc.a.child(node, 1)
+		if local.kind != .ident { continue }
+		if !tc.ownership_generic_reads_parameter(value_id, reads) {
+			scan.others[local.value] = true
+			continue
+		}
+		locals[local.value] = true
+		source := tc.ownership_generic_read_source(value_id)
+		if tc.ownership_generic_storage_root(source) in scan.mutable_params {
+			removed[local.value] = true
+		}
+		if node.kind == .decl_assign
+			&& !tc.generated_projection_index_needs_clone(source) {
+			reads.params << local.value
+			if removed[local.value] { scan.mutable_params << local.value }
+		}
+	}
+	mut found := false
+	for id in scan.returned {
+		node := tc.a.node(id)
+		if node.kind == .none_expr || tc.ownership_call_is_builtin_error_ctor(id, tc.cur_module) {
+			continue
+		}
+		if tc.ownership_generic_reads_parameter(id, reads) { continue }
+		if node.kind == .ident && node.value in scan.fallbacks { continue }
+		if node.kind != .ident || !locals[node.value] || scan.others[node.value] { return false }
+		found = found || removed[node.value]
+	}
+	return found
+}
+
+fn (tc &TypeChecker) ownership_generic_scan_body(fn_node flat.Node) OwnershipGenericReturnScan {
+	mut scan := OwnershipGenericReturnScan{}
+	for i in 0 .. fn_node.children_count {
+		child_id := tc.a.child(&fn_node, i)
+		child := tc.a.node(child_id)
+		if child.kind != .param {
+			tc.ownership_generic_scan_returns(child_id, mut scan)
+		} else {
+			scan.params << child.value
+			if child.is_mut {
+				scan.mutable_params << child.value
+			} else if child.typ == fn_node.typ && child.op != .amp {
+				scan.fallbacks << child.value
+			}
+		}
+	}
+	scan.mutable_params = scan.mutable_params.filter(scan.changed[it])
+	return scan
+}
+
+fn (tc &TypeChecker) ownership_generic_scan_returns(id flat.NodeId, mut scan OwnershipGenericReturnScan) {
+	if !tc.valid_node_id(id) { return }
+	node := tc.a.node(id)
+	match node.kind {
+		.fn_literal, .lambda_expr {
+			return
+		}
+		.return_stmt {
+			for i in 0 .. node.children_count {
+				value_id := tc.ownership_generic_read_source(tc.a.child(node, i))
+				scan.returned << if node.children_count == 1 { value_id } else { id }
+			}
+		}
+		.call {
+			callee := tc.a.child_node(node, 0)
+			if callee.kind == .selector && callee.children_count > 0 {
+				scan.changed[tc.ownership_generic_storage_root(tc.a.child(callee, 0))] = true
+			}
+			for i in 1 .. node.children_count {
+				scan.changed[tc.ownership_generic_storage_root(tc.a.child(node, i))] = true
+			}
+		}
+		.selector_assign, .index_assign {
+			scan.changed[tc.ownership_generic_storage_root(tc.a.child(node, 0))] = true
+		}
+		.decl_assign, .assign {
+			if node.kind == .assign {
+				for i in 0 .. node.children_count {
+					scan.changed[tc.ownership_generic_storage_root(tc.a.child(node, i))] = true
+				}
+			}
+			if node.children_count == 2 && (node.kind == .decl_assign || node.op == .assign) {
+				scan.stores << id
+			} else {
+				for i in 0 .. node.children_count {
+					child := tc.a.child_node(node, i)
+					if child.kind == .ident { scan.others[child.value] = true }
+				}
+			}
+		}
+		.for_in_stmt {
+			for i in 0 .. 2 {
+				variable := tc.a.child_node(node, i)
+				if variable.kind == .ident { scan.others[variable.value] = true }
+			}
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		tc.ownership_generic_scan_returns(tc.a.child(node, i), mut scan)
+	}
+}
+
+// ownership_generic_storage_root returns the name `x` of `x`, `mut x`, `x.items` or `x[0]`.
+fn (tc &TypeChecker) ownership_generic_storage_root(id flat.NodeId) string {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .ident { return node.value }
+		if node.kind !in [.selector, .index, .paren, .prefix] || node.children_count == 0 {
+			break
+		}
+		cur = tc.a.child(node, 0)
+	}
+	return ''
 }
