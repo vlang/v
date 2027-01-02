@@ -4836,8 +4836,15 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 			*parsed_init_type
 		}
 		tc.remember_expr_type(id, init_expr_type)
+		mut has_len := false
+		mut has_init := false
 		for i in 0 .. node.children_count {
 			field := tc.nonempty_child_of_kind(&node, i, .field_init) or { continue }
+			if field.value == 'len' {
+				has_len = true
+			} else if field.value in ['', 'init'] {
+				has_init = true
+			}
 			value_id := tc.a.child(field, 0)
 			expected := if field.value in ['len', 'cap'] {
 				builtin_int_type
@@ -4853,6 +4860,9 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 				continue
 			}
 			tc.record_error_at(.assignment_mismatch, 'invalid array element: expected `${expected.name()}`, not `${tc.diagnostic_expr_type_name(value_id, actual)}`', value_id, tc.array_element_diagnostic_pos(value_id))
+		}
+		if !has_init && (clean_parsed_init_type is ArrayFixed || has_len) {
+			tc.check_type_generic_struct_field_defaults(id, tc.struct_init_head_pos(node), &elem_type, false)
 		}
 		return
 	}
@@ -5052,10 +5062,12 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		if deprecation := tc.deprecated_symbols[init_struct.name()] {
 			tc.record_deprecation(id, 'struct', deprecation, tc.struct_init_deprecation_pos(node))
 		}
+		mut inferred_name_id := u32(0)
 		if init_type !is Alias {
 			if inferred_type := tc.infer_generic_struct_init_type(node) {
 				tc.remember_expr_type(id, inferred_type)
-				inferred_syntax := flat.source_type_syntax(inferred_type.source_type_id())
+				inferred_name_id = inferred_type.source_type_id()
+				inferred_syntax := flat.source_type_syntax(inferred_name_id)
 				tc.check_generic_type_constraints(id, node.pos, inferred_syntax.application_base(), inferred_syntax.application_args(), TypeParamScope{})
 			} else if generic_name_id := tc.bare_generic_decl_type_name_id(init_type_id) {
 				params := tc.struct_generic_params[generic_name_id] or {
@@ -5094,6 +5106,9 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		}
 		tc.check_uninitialized_struct_fields(id, node, init_type_id, init_name_id,
 			supplied_fields, false)
+		defaults_struct_id := if inferred_name_id != 0 { inferred_name_id } else { init_name_id }
+		tc.check_generic_struct_field_defaults(id, tc.struct_init_head_pos(node),
+			defaults_struct_id, supplied_fields, false)
 		for i in 0 .. node.children_count {
 			field_id := tc.a.child(&node, i)
 			field := tc.a.nodes[int(field_id)]
@@ -5411,8 +5426,11 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		variants := tc.sum_types.type_ids(base) or { []u32{} }
 		if variants.len > 0 {
 			first_variant_source_id := tc.concrete_sum_variant_name(clean_init_type.source_type_id(), variants[0])
+			first_variant_type := tc.parse_type(first_variant_source_id)
+			tc.check_type_generic_struct_field_defaults(id, tc.struct_init_head_pos(node),
+				first_variant_type, false)
 
-			if first_struct := struct_type_from_type(unalias_type(tc.parse_type(first_variant_source_id))) {
+			if first_struct := struct_type_from_type(unalias_type(first_variant_type)) {
 				for diagnostic_index, missing in tc.missing_struct_fields(first_struct.source_type_id(),
 					map[string]bool{}, []u32{}, false, true).references {
 					message := if missing.has_part {
@@ -6677,6 +6695,33 @@ pub fn (mut tc TypeChecker) check_specialized_struct_init(id flat.NodeId, node f
 			true, spread_type_id)
 		tc.check_uninitialized_struct_fields(id, node, init_type_id, init_name_id, supplied,
 			true)
+		tc.check_generic_struct_field_defaults(id, tc.struct_init_head_pos(node), init_name_id,
+			supplied, true)
+	} else if concrete is SumType && node.children_count == 0 {
+		base := tc.sum_base_name(concrete.source_type_id())
+		variants := tc.sum_types.type_ids(base) or { []u32{} }
+		if variants.len > 0 {
+			first_variant_source_id := tc.concrete_sum_variant_name(concrete.source_type_id(),
+				variants[0])
+			tc.check_type_generic_struct_field_defaults(id, tc.struct_init_head_pos(node),
+				tc.parse_type(first_variant_source_id), true)
+		}
+	} else if concrete is Array || concrete is ArrayFixed {
+		elem_type := array_like_elem_type(concrete) or { return }
+		mut has_len := false
+		mut has_init := false
+		for i in 0 .. node.children_count {
+			field := tc.child_of_kind(&node, i, .field_init) or { continue }
+			if field.value == 'len' {
+				has_len = true
+			} else if field.value in ['', 'init'] {
+				has_init = true
+			}
+		}
+		if !has_init && (concrete is ArrayFixed || has_len) {
+			tc.check_type_generic_struct_field_defaults(id, tc.struct_init_head_pos(node),
+				&elem_type, true)
+		}
 	}
 }
 
@@ -9041,7 +9086,8 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 	if name := tc.generic_call_base_name(generic_base_node) {
 		mut has_unresolved_generic := false
 		for type_arg in tc.generic_call_type_arg_names(node) {
-			if source_type_is_bare_generic_param(type_arg) && !tc.active_generic_param_id(type_arg) {
+			if source_type_is_bare_generic_param(type_arg) && !tc.active_generic_param_id(type_arg)
+				&& type_arg !in tc.type_param_texts {
 				has_unresolved_generic = true
 				break
 			}
@@ -9274,6 +9320,10 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 				if tc.type_contains_pointer(value_type, mut visited) {
 					tc.record_error_at(.cannot_index, 'accessing map value that contain pointers requires an `or {}` block outside `unsafe`', id, index_pos)
 				}
+			}
+			if !tc.index_is_handled_by_guard_or_or_block(id)
+				&& !tc.index_is_assignment_target(id) {
+				tc.check_type_generic_struct_field_defaults(id, node.pos, base_type.value_type, false)
 			}
 			tc.register_synth_type(id, base_type.value_type)
 			return
@@ -9910,6 +9960,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	tc.warn_prealloc_scope_dead_read(id, node)
 	if is_bare_generic_param(name) {
 		active_generic_ident := tc.active_generic_param(name)
+			|| node.source_value_id() in tc.type_param_texts
 			|| tc.node_has_enclosing_generic_param(id, name)
 			|| tc.source_enclosing_fn_has_generic_param(id, name)
 		if active_generic_ident {
@@ -21365,6 +21416,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			}
 			if is_bare_generic_param(name) {
 				active_generic_ident := tc.active_generic_param(name)
+					|| node.source_value_id() in tc.type_param_texts
 					|| tc.node_has_enclosing_generic_param(id, name)
 					|| tc.source_enclosing_fn_has_generic_param(id, name)
 				if active_generic_ident {
@@ -22070,6 +22122,13 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				}
 			}
 			if base_node.kind == .ident {
+				if is_bare_generic_param(base_node.value)
+					&& (tc.active_generic_param(base_node.value)
+						|| base_node.source_value_id() in tc.type_param_texts) {
+					if typ := typeof_selector_type(node.value) {
+						return typ
+					}
+				}
 				if base_node.value == 'os' && node.value == 'args' {
 					return tc.array_of(Type(String{}))
 				}

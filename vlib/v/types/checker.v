@@ -1554,8 +1554,10 @@ pub mut:
 	checker_fixture_mode          bool
 	is_test                       bool
 	omitted_test_files            map[string][]string // same-module test files of a test build that this build did not compile, by module
-	checked_comptime_method_calls map[u64][]ComptimeMethodCallInstance
-	comptime_method_calls_by_decl map[int]map[int]bool
+	checked_comptime_method_calls       map[u64][]ComptimeMethodCallInstance
+	comptime_method_calls_by_decl       map[int]map[int]bool
+	struct_needs_generic_default_check  map[u32]bool
+	generic_struct_field_default_errors map[string][]string
 	check_concrete_generic_bodies bool        // `-check` checks the concrete clones of the program's generics for fields and methods their types lack, and for arrays and maps with the wrong element layout
 	meta_enabled                  bool        // record checked branches only when the program requests compile-time execution
 	meta_preserve_generics        bool        // intermediate meta checking retains bodies and templates for evaluation and code generation
@@ -1570,8 +1572,9 @@ pub mut:
 	check_generic_bodies          bool                 // the bodies of generic functions whose type parameters all have a constraint are checked
 	type_param_texts              map[u32]u32          // in a fork that checks a generic body with its type parameters as types their constraints admit, the text of each (check_generic_fn_body_as)
 	type_params_expanding         map[u32]bool         // the type parameters of type_param_texts whose own text is being parsed: `T` of `[T Comparable[T]]` stays open inside it
-	concrete_guard_options        map[flat.NodeId]bool // in check_concrete_instance_members, the `if x := a` operands declared as an option or result, smartcast to their payload
-	checking_concrete_members     bool                 // check_concrete_instance_members is checking a clone
+	concrete_guard_options          map[flat.NodeId]bool // in check_concrete_instance_members, the `if x := a` operands declared as an option or result, smartcast to their payload
+	concrete_generic_default_errors map[int]bool         // in check_concrete_instance_members, indices in tc.errors emitted for concrete generic struct field defaults
+	checking_concrete_members       bool                 // check_concrete_instance_members is checking a clone
 	module_diagnostic_root        string
 	autofree_mode                 bool
 	ownership_mode                bool
@@ -19281,6 +19284,11 @@ fn (tc &TypeChecker) resolve_known_field_type(type_name_id u32, fallback Type) T
 fn (tc &TypeChecker) type_name_known(typ_id u32) bool {
 	if is_builtin_type_name_id(typ_id) || typ_id == flat.source_type_unknown {
 		return true
+	}
+	if tc.type_param_texts.len > 0 {
+		if concrete_id := tc.type_param_texts[typ_id] {
+			return tc.type_name_known(concrete_id)
+		}
 	}
 	if flat.source_type_query(typ_id).has(.c_prefix)
 		|| (tc.is_js_backend && typ_id == checker_source_js_number)

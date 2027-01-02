@@ -1,0 +1,111 @@
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:42:7: error: cannot initialize field `v` with `string`; expected `int`
+   40 | 
+   41 | fn main() {
+   42 |     _ := Box[int]{}
+      |          ~~~~~~~~~~
+   43 |     _ := &Box[int]{}
+   44 |     _ := []Box[int]{len: 1}
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:43:8: error: cannot initialize field `v` with `string`; expected `int`
+   41 | fn main() {
+   42 |     _ := Box[int]{}
+   43 |     _ := &Box[int]{}
+      |           ~~~~~~~~~~
+   44 |     _ := []Box[int]{len: 1}
+   45 |     _ := [2]Box[int]{}
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:44:7: error: cannot initialize field `v` with `string`; expected `int`
+   42 |     _ := Box[int]{}
+   43 |     _ := &Box[int]{}
+   44 |     _ := []Box[int]{len: 1}
+      |          ~~~~~~~~~~~
+   45 |     _ := [2]Box[int]{}
+   46 |     _ := Outer{}
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:45:7: error: cannot initialize field `v` with `string`; expected `int`
+   43 |     _ := &Box[int]{}
+   44 |     _ := []Box[int]{len: 1}
+   45 |     _ := [2]Box[int]{}
+      |          ~~~~~~~~~~~~~
+   46 |     _ := Outer{}
+   47 |     _ := Wrap[int]{}
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:46:7: error: cannot initialize field `v` with `string`; expected `int`
+   44 |     _ := []Box[int]{len: 1}
+   45 |     _ := [2]Box[int]{}
+   46 |     _ := Outer{}
+      |          ~~~~~~~
+   47 |     _ := Wrap[int]{}
+   48 |     _ := Pair[int, string]{}
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:47:7: error: cannot initialize field `v` with `string`; expected `int`
+   45 |     _ := [2]Box[int]{}
+   46 |     _ := Outer{}
+   47 |     _ := Wrap[int]{}
+      |          ~~~~~~~~~~~
+   48 |     _ := Pair[int, string]{}
+   49 |     _ := Pair[int, string]{
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:48:7: error: cannot initialize field `a` with `string`; expected `int`
+   46 |     _ := Outer{}
+   47 |     _ := Wrap[int]{}
+   48 |     _ := Pair[int, string]{}
+      |          ~~~~~~~~~~~~~~~~~~~
+   49 |     _ := Pair[int, string]{
+   50 |         a: 2
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:48:7: error: cannot initialize field `b` with `int`; expected `string`
+   46 |     _ := Outer{}
+   47 |     _ := Wrap[int]{}
+   48 |     _ := Pair[int, string]{}
+      |          ~~~~~~~~~~~~~~~~~~~
+   49 |     _ := Pair[int, string]{
+   50 |         a: 2
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:49:7: error: cannot initialize field `b` with `int`; expected `string`
+   47 |     _ := Wrap[int]{}
+   48 |     _ := Pair[int, string]{}
+   49 |     _ := Pair[int, string]{
+      |          ~~~~~~~~~~~~~~~~~~
+   50 |         a: 2
+   51 |     }
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:52:7: error: cannot initialize field `b` with `string`; expected `int`
+   50 |         a: 2
+   51 |     }
+   52 |     _ := Inferred{
+      |          ~~~~~~~~~
+   53 |         a: 1
+   54 |     }
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:55:7: error: cannot initialize field `v` with `string`; expected `int`
+   53 |         a: 1
+   54 |     }
+   55 |     _ := EmbedOuter{}
+      |          ~~~~~~~~~~~~
+   56 |     _ := IntBox{}
+   57 |     m := map[string]Box[int]{}
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:56:7: error: cannot initialize field `v` with `string`; expected `int`
+   54 |     }
+   55 |     _ := EmbedOuter{}
+   56 |     _ := IntBox{}
+      |          ~~~~~~~~
+   57 |     m := map[string]Box[int]{}
+   58 |     _ := m['k']
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:58:7: error: cannot initialize field `v` with `string`; expected `int`
+   56 |     _ := IntBox{}
+   57 |     m := map[string]Box[int]{}
+   58 |     _ := m['k']
+      |          ~~~~~~
+   59 |     _ := ArrBox[string]{}
+   60 |     _ := OptBox[int]{}
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:59:7: error: invalid array element: expected `string`, not `int`
+   57 |     m := map[string]Box[int]{}
+   58 |     _ := m['k']
+   59 |     _ := ArrBox[string]{}
+      |          ~~~~~~~~~~~~~~~~
+   60 |     _ := OptBox[int]{}
+   61 |     _ := CastBox[string]{}
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:60:7: error: cannot initialize field `v` with `string`; expected `?int`
+   58 |     _ := m['k']
+   59 |     _ := ArrBox[string]{}
+   60 |     _ := OptBox[int]{}
+      |          ~~~~~~~~~~~~~
+   61 |     _ := CastBox[string]{}
+   62 | }
+vlib/v/checker/tests/generic_struct_field_default_mismatch_err.vv:61:7: error: cannot cast number to string, use `42.str()` instead.
+   59 |     _ := ArrBox[string]{}
+   60 |     _ := OptBox[int]{}
+   61 |     _ := CastBox[string]{}
+      |          ~~~~~~~~~~~~~~~~~
+   62 | }

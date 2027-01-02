@@ -1,0 +1,68 @@
+struct Box[T] {
+	v T = 'a'
+}
+
+type MySum[T] = Box[T] | int
+type BoxArr[T] = []Box[T]
+type FixedBoxArr[T] = [2]Box[T]
+
+struct Inferred[T] {
+	a T
+	b T = 'a'
+}
+
+@[params]
+struct ParamPair[T] {
+	a int
+	v T = 'a'
+}
+
+fn make_box[T]() Box[T] {
+	return Box[T]{}
+}
+
+fn make_arr[T]() []Box[T] {
+	return []Box[T]{len: 1}
+}
+
+fn get_map_val[T](m map[string]Box[T]) Box[T] {
+	return m['k']
+}
+
+fn make_sum[T]() MySum[T] {
+	return MySum[T]{}
+}
+
+fn make_alias_arr[T]() BoxArr[T] {
+	return BoxArr[T]{len: 1}
+}
+
+fn make_alias_fixed_arr[T]() FixedBoxArr[T] {
+	return FixedBoxArr[T]{}
+}
+
+fn make_inferred[T](x T) Inferred[T] {
+	return Inferred{
+		a: x
+	}
+}
+
+fn use_param_pair[T](p ParamPair[T]) T {
+	return p.v
+}
+
+fn call_param_pair[T]() T {
+	return use_param_pair[T](a: 1)
+}
+
+fn main() {
+	_ := make_box[int]()
+	_ := make_arr[int]()
+	m := map[string]Box[int]{}
+	_ := get_map_val[int](m)
+	_ := make_sum[int]()
+	_ := make_alias_arr[int]()
+	_ := make_alias_fixed_arr[int]()
+	_ := make_inferred[int](1)
+	_ := call_param_pair[int]()
+}
