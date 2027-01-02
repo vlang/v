@@ -170,6 +170,7 @@ fn test_autofree_filter_clones_owned_elements_and_rejects_missing_clone() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'interface Resource {
+mut:
  data []int
 }
 struct Payload { data []int }
