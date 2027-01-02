@@ -1,0 +1,21 @@
+type OptMap = ?map[string]int
+
+struct OptMapHolder {
+	m ?map[string]int
+}
+
+fn main() {
+	s := OptMapHolder{}
+	$for f in OptMapHolder.fields {
+		println(typeof(s.$(f.name)).key_type)
+		println($zero(f.typ.element_type))
+	}
+	m := ?map[string]int(none)
+	println($zero(typeof(m).key_type))
+	println($new(typeof(m).value_type))
+	println(typeof(m).element_type{})
+	println(typeof[int]().payload_type{})
+	println($zero(typeof[[]int]().pointee_type))
+	println($new(typeof[int]().payload_type))
+	println(OptMap.key_type)
+}

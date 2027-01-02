@@ -24814,6 +24814,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 	if node.kind in [.assign, .selector_assign, .index_assign] {
 		tc.check_children_for_global_shadowing(&node)
 		tc.resolve_comptime_static_method_values(id, var_name)
+		tc.check_comptime_static_typeof_selectors(id, var_name, field_cases)
 		tc.check_comptime_static_assignment(node, var_name, field_cases)
 		return
 	}
@@ -24836,6 +24837,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			// reflection metadata, but nested source bindings still need diagnostics.
 			tc.check_generic_body_node_global_shadowing(rhs_id)
 			tc.resolve_comptime_static_method_values(rhs_id, var_name)
+			tc.check_comptime_static_typeof_selectors(rhs_id, var_name, field_cases)
 			lhs_id := tc.a.child(&node, i)
 			_ := tc.binding_ident(lhs_id) or { continue }
 			rhs_typ := tc.comptime_static_method_call_return_type(rhs_id, var_name, loop_kind, value_cases) or { tc.resolve_type(rhs_id) }
@@ -24861,6 +24863,147 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 	// unrolled later, so inspect all source bindings they contain.
 	tc.check_generic_body_node_global_shadowing(id)
 	tc.resolve_comptime_static_method_values(id, var_name)
+	tc.check_comptime_static_typeof_selectors(id, var_name, field_cases)
+}
+
+fn (tc &TypeChecker) comptime_static_typeof_root_type_for_case(id flat.NodeId, var_name string, field_type Type) ?(Type, bool) {
+	if !tc.valid_node_id(id) {
+		return none
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind == .typeof_expr && node.children_count == 1 {
+		inner_id := tc.a.child(&node, 0)
+		inner := tc.a.nodes[int(inner_id)]
+		if inner.kind == .selector && inner.value == '\$' && inner.children_count >= 2
+			&& tc.comptime_subtree_references_var(tc.a.child(&inner, 1), var_name) {
+			return field_type, true
+		}
+		if inner.kind == .selector && inner.children_count == 1
+			&& inner.value in ['typ', 'unaliased_typ'] {
+			base := tc.a.child_node(&inner, 0)
+			if base.kind == .ident && base.value == var_name {
+				return if inner.value == 'unaliased_typ' {
+					*unalias_type(field_type), true
+				} else {
+					field_type, true
+				}
+			}
+		}
+		return none
+	}
+	if node.kind == .selector && node.children_count == 1 {
+		base_id := tc.a.child(&node, 0)
+		base := tc.a.nodes[int(base_id)]
+		if base.kind == .ident && base.value == var_name && node.value in ['typ', 'unaliased_typ'] {
+			return if node.value == 'unaliased_typ' {
+				*unalias_type(field_type), false
+			} else {
+				field_type, false
+			}
+		}
+		if node.value in ['typ', 'unaliased_typ', 'payload_type', 'pointee_type', 'element_type',
+			'key_type', 'value_type'] {
+			base_type, _ := tc.comptime_static_typeof_root_type_for_case(base_id, var_name, field_type)?
+			next_type := tc.typeof_member_target_type(base_type, node.value)?
+			return next_type, false
+		}
+	}
+	return none
+}
+
+fn (mut tc TypeChecker) check_comptime_static_typeof_selectors(id flat.NodeId, var_name string, field_cases ComptimeStaticFieldCases) {
+	if !field_cases.known || field_cases.cases.len == 0 || !tc.valid_node_id(id) {
+		return
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind in [.block, .comptime_if, .comptime_for, .if_expr, .for_stmt, .for_in_stmt,
+		.match_stmt, .select_stmt] {
+		return
+	}
+	if node.kind == .string_literal && node.children_count == 1
+		&& node.value in ['__v_comptime_zero', '__v_comptime_new'] {
+		mut target_id := tc.a.child(&node, 0)
+		for tc.valid_node_id(target_id) {
+			target := tc.a.nodes[int(target_id)]
+			if target.kind == .array_init
+				&& target.source_value_id() == checker_source_v_comptime_type_array
+				&& target.children_count == 1 {
+				target_id = tc.a.child(&target, 0)
+				continue
+			}
+			break
+		}
+		tc.check_comptime_static_typeof_selectors(target_id, var_name, field_cases)
+		return
+	}
+	if node.kind == .selector && node.children_count == 1 {
+		base_id := tc.a.child(&node, 0)
+		// Validate inner selectors first so chained accesses report at the first invalid link.
+		errors_before := tc.errors.len
+		tc.check_comptime_static_typeof_selectors(base_id, var_name, field_cases)
+		if tc.errors.len != errors_before {
+			return
+		}
+		for fc in field_cases.cases {
+			field_type := *tc.parse_type(fc.typ)
+			target_type, base_is_typeof := tc.comptime_static_typeof_root_type_for_case(base_id, var_name, field_type) or {
+				continue
+			}
+			if base_is_typeof {
+				if node.value in ['name', 'idx', 'typ', 'unaliased_typ', 'indirections'] {
+					continue
+				}
+				if node.value == 'variant_types' {
+					clean := *unalias_type(target_type)
+					if clean is SumType || clean is Unknown {
+						continue
+					}
+				} else if node.value in ['payload_type', 'pointee_type', 'key_type', 'value_type',
+					'element_type'] {
+					if _ := tc.typeof_member_target_type(target_type, node.value) {
+						continue
+					}
+				} else if tc.builtin_selector_field_type(builtin_string_type, node.value) != none
+					|| tc.builtin_method_value_type(builtin_string_type, node.value) != none {
+					continue
+				}
+				tc.record_value_error(.unknown_field, '`string` has no property `${node.value}`', id)
+				return
+			}
+			if node.value == 'typ' {
+				continue
+			}
+			if node.value == 'unaliased_typ' {
+				base_node := tc.a.nodes[int(base_id)]
+				if base_node.kind == .selector && base_node.value == 'typ'
+					&& base_node.children_count == 1 {
+					root_node := tc.a.child_node(&base_node, 0)
+					if root_node.kind == .ident && root_node.value == var_name {
+						continue
+					}
+				}
+			}
+			if node.value == 'variant_types' {
+				clean := *unalias_type(target_type)
+				if clean is SumType || clean is Unknown {
+					continue
+				}
+			} else if node.value in ['payload_type', 'pointee_type', 'key_type', 'value_type',
+				'element_type'] {
+				if _ := tc.typeof_member_target_type(target_type, node.value) {
+					continue
+				}
+			} else if tc.builtin_method_value_type(builtin_int_type, node.value) != none {
+				continue
+			}
+			tc.record_value_error(.unknown_field, '`int` has no property `${node.value}`', id)
+			return
+		}
+		return
+	}
+	for i in 0 .. node.children_count {
+		tc.check_comptime_static_typeof_selectors(tc.a.child(&node, i), var_name, field_cases)
+	}
 }
 
 // index_arg_names_type reports whether the index argument `id` names a type, as in

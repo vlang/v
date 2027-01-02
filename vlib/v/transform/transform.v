@@ -26956,7 +26956,7 @@ fn (mut t Transformer) transform_selector_expr(id NodeId, node Node) NodeId {
 	}
 	if node.value_text() == 'variant_types' {
 		if base_type_id := t.comptime_type_expr_type(base_id0) {
-			resolved := t.resolve_sum_name(base_type_id)
+			resolved := t.resolve_sum_name(t.comptime_normalize_type_alias_chain(base_type_id))
 			if variants_source_ids := t.sum_types.type_ids(resolved) {
 				mut ids := []NodeId{cap: variants_source_ids.len}
 				for variant_id in variants_source_ids {
@@ -29662,7 +29662,8 @@ fn (t &Transformer) typeof_type_name(node Node) u32 {
 			expr := t.first_child_node(node)
 			if expr.kind == .ident {
 				raw_type := t.typeof_var_type(expr.value_text())
-				if t.mut_param_values[expr.value_text()] || (is_pointer_type(node.source_value_id())
+				if (t.mut_param_values[expr.value_text()] && !t.pointer_value_rvalues[expr.value_text()])
+					|| (is_pointer_type(node.source_value_id())
 					&& raw_type != 0 && !is_pointer_type(raw_type)) {
 					return transform_without_pointer_prefix(node.source_value_id())
 				}
@@ -29679,7 +29680,8 @@ fn (t &Transformer) typeof_type_name(node Node) u32 {
 	}
 	if expr.kind == .ident && typ == 0 {
 		typ = t.typeof_var_type(expr.value_text())
-		if t.pointer_value_rvalues[expr.value_text()] && has_shape(typ, .pointer_chain) {
+		if t.pointer_value_rvalues[expr.value_text()] && has_shape(typ, .pointer_chain)
+			&& t.declared_var_spelling_id(expr.value_text()) == none {
 			typ = t.trim_pointer_type(typ)
 		}
 		if expr.value_text() == t.cur_fn_variadic_param && is_array_type(typ) {
@@ -29691,7 +29693,7 @@ fn (t &Transformer) typeof_type_name(node Node) u32 {
 				typ = resolved_local
 			}
 		}
-		if t.mut_param_values[expr.value_text()] {
+		if t.mut_param_values[expr.value_text()] && !t.pointer_value_rvalues[expr.value_text()] {
 			typ = t.trim_pointer_type(typ)
 		}
 	}

@@ -1,0 +1,31 @@
+type MySum = int | string
+type OptMap = ?map[string]int
+type OptArr = ?[]int
+type OptInt = ?int
+
+fn make_res_map() !map[string]int {
+	return error('empty')
+}
+
+fn main() {
+	m := ?map[string]int(none)
+	println(typeof(m).key_type)
+	println(typeof(m).value_type)
+	println(typeof(m).element_type)
+	println(typeof(m).pointee_type)
+	println(typeof(m).bogus)
+	println(typeof(m).payload_type.element_type)
+	println(typeof(m).payload_type.name)
+	println(typeof[?map[string]int]().key_type)
+	println(typeof(make_res_map()).value_type)
+	println(typeof[!map[string]int]().key_type)
+	println(typeof[OptMap]().value_type)
+	println(typeof[?[]int]().element_type)
+	println(typeof[[]int]().pointee_type)
+	println(typeof[![]int]().element_type)
+	println(typeof[?int]().pointee_type)
+	println(typeof[OptArr]().element_type)
+	println(typeof[OptInt]().pointee_type)
+	println(typeof[int]().payload_type)
+	println(typeof[?MySum]().variant_types)
+}

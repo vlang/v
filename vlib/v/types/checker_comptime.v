@@ -2316,6 +2316,26 @@ fn (mut tc TypeChecker) check_node(id flat.NodeId) {
 }
 
 fn (mut tc TypeChecker) check_string_literal_node(id flat.NodeId, node flat.Node) {
+	if node.children_count == 1 && node.value in ['__v_comptime_zero', '__v_comptime_new'] {
+		mut target_id := tc.a.child(&node, 0)
+		for tc.valid_node_id(target_id) {
+			target := tc.a.node(target_id)
+			if target.kind == .array_init
+				&& target.source_value_id() == checker_source_v_comptime_type_array
+				&& target.children_count == 1 {
+				target_id = tc.a.child(target, 0)
+				continue
+			}
+			break
+		}
+		if tc.valid_node_id(target_id) {
+			target := tc.a.node(target_id)
+			if target.kind in [.selector, .typeof_expr] {
+				tc.check_node(target_id)
+			}
+		}
+		return
+	}
 	literal_pos := tc.string_literal_diagnostic_pos(node)
 	if !tc.string_literal_source_is_valid_utf8(literal_pos) {
 		tc.record_notice_at(.unknown_ident, 'invalid utf8 byte sequence in string literal', id, literal_pos)
