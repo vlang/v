@@ -765,6 +765,8 @@ mut:
 	param_queries    []BodyParamTypesQuery
 	// Owner/field pairs without shared storage (gen_shared_field_storage_selector).
 	shared_absent []BodySharedAbsentQuery
+	// Whether a sum has a variant with erased pointer storage, by sum.
+	sum_erased []BodySumErasedQuery
 	// plain_concrete_fn_name_shadows_generic results by name.
 	generic_shadows []BodyGenericShadowQuery
 	// optional_type_name results for option and result types, tagged with
@@ -775,6 +777,17 @@ mut:
 	// struct_init_c_type_name results, tagged with `generation` like `ids`/`gens`.
 	struct_init_names []BodyStructInitNameQuery
 }
+
+// BodySumErasedQuery records whether any variant of a sum needs erased pointer
+// storage (see erased_sum_pointer_field_type).
+struct BodySumErasedQuery {
+mut:
+	sum        u32
+	generation u32
+	has_erased bool
+}
+
+const body_sum_erased_slots = 128
 
 // BodyNameContext is the name generation of one module and file.
 struct BodyNameContext {
@@ -851,6 +864,7 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			promoted_misses:     []BodyPromotedMissQuery{len: body_promoted_miss_slots}
 			struct_decls:        []BodyStructDeclQuery{len: body_struct_decl_query_slots}
 			shared_absent:       []BodySharedAbsentQuery{len: body_shared_absent_slots}
+			sum_erased:          []BodySumErasedQuery{len: body_sum_erased_slots}
 			generic_shadows:     []BodyGenericShadowQuery{len: body_generic_shadow_slots}
 			optional_names:      []BodyOptionalTypeQuery{len: body_optional_type_slots}
 			value_c_types:       []BodyValueCTypeQuery{len: body_value_c_type_slots}
@@ -942,6 +956,9 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			}
 			for i in 0 .. memo.shared_absent.len {
 				memo.shared_absent[i] = BodySharedAbsentQuery{}
+			}
+			for i in 0 .. memo.sum_erased.len {
+				memo.sum_erased[i] = BodySumErasedQuery{}
 			}
 			for i in 0 .. memo.generic_shadows.len {
 				memo.generic_shadows[i] = BodyGenericShadowQuery{}
