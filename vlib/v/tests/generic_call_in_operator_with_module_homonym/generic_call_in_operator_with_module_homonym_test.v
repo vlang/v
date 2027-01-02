@@ -43,12 +43,12 @@ fn (a Tag) == (b Tag) bool {
 fn test_operator_named_like_one_of_the_module() {
 	assert Version{1} in [Version{3}, Version{11}]
 	assert Version{2} !in [Version{3}, Version{11}]
-	assert versions.Version{1} !in [versions.Version{11}]
+	assert versions.Version{1} !in [versions.Version{11}, versions.Version{12}]
 }
 
 fn test_callee_named_like_one_of_the_module() {
 	assert Release{1} in [Release{3}, Release{11}]
-	assert versions.Release{1} !in [versions.Release{11}]
+	assert versions.Release{1} !in [versions.Release{11}, versions.Release{12}]
 }
 
 fn test_method_of_an_array() {

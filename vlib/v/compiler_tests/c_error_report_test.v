@@ -26,6 +26,13 @@ fn receive_c_error_report(mut listener net.TcpListener) !http.Request {
 }
 
 fn test_linker_failure_reports_the_missing_symbol_without_paths() {
+	// Build the tool that sends the reports first. That takes longer on a busy host than the time
+	// that the compiler gives one report.
+	sender := cmdexec.run_in_merged_with_env(@VEXE, ['bug-report-send', '--help'], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
+	assert sender.exit_code == 0, sender.output
 	for cc_name in ['gcc', 'clang'] {
 		cc := os.find_abs_path_of_executable(cc_name) or { continue }
 		root := os.join_path(os.vtmp_dir(), 'v_private_linker_report_${tempname.unique_token()}')

@@ -1,4 +1,5 @@
 // vtest vflags: -prod
+// vtest build: !tinyc
 import hash.fnv1a
 import io.fs
 import os

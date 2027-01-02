@@ -659,6 +659,54 @@ fn test_effective_test_memory_uses_lower_cgroup_limit() {
 	assert effective_test_memory(cgroup_memory_limit, physical_memory) == cgroup_memory_limit
 }
 
+fn test_mem_available_bytes_from_meminfo_reads_linux_available_memory() {
+	contents := 'MemTotal:       32000000 kB\nMemFree:         4000000 kB\nMemAvailable:    8000000 kB\n'
+	available := mem_available_bytes_from_meminfo(contents) or { panic('MemAvailable missing') }
+	assert available == u64(8000000) * 1024
+	zero := mem_available_bytes_from_meminfo('MemAvailable: 0 kB\n') or { panic('MemAvailable zero missing') }
+	assert zero == 0
+	assert mem_available_bytes_from_meminfo('MemTotal: 1000 kB\n') == none
+	assert mem_available_bytes_from_meminfo('MemAvailable: nope kB\n') == none
+}
+
+fn test_capped_test_memory_uses_available_memory_when_it_is_lower() {
+	total := u64(32) * 1024 * 1024 * 1024
+	available := u64(8) * 1024 * 1024 * 1024
+	cgroup := u64(16) * 1024 * 1024 * 1024
+	assert capped_test_memory(total, available) == available
+	assert capped_test_memory(total, total + available) == total
+	assert capped_test_memory(total, none) == total
+	assert capped_test_memory(total, u64(0)) == 0
+	assert capped_test_memory(effective_test_memory(total, cgroup), available) == available
+	assert automatic_test_jobs(18, capped_test_memory(total, available), 0) == 4
+	assert automatic_test_jobs(18, capped_test_memory(total, u64(0)), 0) == 1
+	assert automatic_test_jobs(18, total, 0) == 16
+}
+
+fn test_memory_budget_uses_the_lowest_of_physical_cgroup_and_available_memory() {
+	physical := 32 * gib
+	assert test_memory_budget(physical, none, none) == physical
+	assert test_memory_budget(physical, 16 * gib, none) == 16 * gib
+	assert test_memory_budget(physical, none, 8 * gib) == 8 * gib
+	assert test_memory_budget(physical, 16 * gib, 8 * gib) == 8 * gib
+	assert test_memory_budget(physical, 4 * gib, 8 * gib) == 4 * gib
+	assert test_memory_budget(physical, 64 * gib, 64 * gib) == physical
+	assert test_memory_budget(physical, none, u64(0)) == 0
+}
+
+fn test_test_runner_memory_stays_within_physical_memory() ! {
+	physical := u64(runtime.total_memory()!)
+	budget := test_runner_memory()!
+	assert budget <= physical
+	// The readings can differ between calls, but memory in use, which includes that of
+	// this process, always keeps the available memory below the physical memory.
+	if available := test_runner_available_memory() {
+		if available < physical {
+			assert budget < physical
+		}
+	}
+}
+
 fn test_cgroup_v2_cpu_limit_uses_lowest_quota_in_parents() {
 	mount_point := os.join_path(os.vtmp_dir(), 'testing_cgroup_cpu_limit_${os.getpid()}')
 	defer {

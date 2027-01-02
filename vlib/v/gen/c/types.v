@@ -173,7 +173,7 @@ fn (mut g FlatGen) msvc_wide_plain_enum_members(node_ref &flat.Node, cur_module 
 		next_value_known = value_known
 		members << PlainEnumMember{
 			cfield:     g.cname(f.value)
-			value_expr: value_expr
+			value_expr: if value_known { enum_wide_int_c_text(value) } else { value_expr }
 		}
 	}
 	if !has_wide {
@@ -2354,7 +2354,12 @@ fn (mut g FlatGen) enum_decls() {
 								field_values[f.value] = value
 							}
 							cfield := g.cname(f.value)
-							g.writeln('#define ${cn}__${cfield} ((${type_cn})(${value_expr}))')
+							value_text := if value_known {
+								enum_wide_int_c_text(value)
+							} else {
+								value_expr
+							}
+							g.writeln('#define ${cn}__${cfield} ((${type_cn})(${value_text}))')
 							if value_known {
 								next_value = value + 1
 								next_value_known = true

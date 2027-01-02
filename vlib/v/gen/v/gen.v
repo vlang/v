@@ -5988,6 +5988,10 @@ fn (mut g Gen) emit_comments_before(limit int) {
 			}
 		} else {
 			if !g.on_newline && g.out.len > 0 {
+				// An operator before the comment has written the space for its operand.
+				for g.out.len > 0 && g.out.last_n(1) == ' ' {
+					g.out.go_back(1)
+				}
 				g.writeln('')
 			}
 			// Only a genuinely empty line in the gap counts. Comparing line numbers alone

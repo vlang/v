@@ -34,8 +34,14 @@ fn joint_git(path string, args []string) string {
 fn joint_repo(case string, name string) !string {
 	path := os.join_path(joint_root, case, name + '_repo')
 	os.mkdir_all(path)!
-	joint_git(path, ['init', '-q'])
-	os.write_file(os.join_path(path, '.git', 'HEAD'), 'ref: refs/heads/main\n')!
+	// Every repository starts as a copy of the same empty one.
+	empty := os.join_path(joint_root, 'empty_repo')
+	if !os.exists(empty) {
+		os.mkdir_all(empty)!
+		joint_git(empty, ['init', '-q'])
+		os.write_file(os.join_path(empty, '.git', 'HEAD'), 'ref: refs/heads/main\n')!
+	}
+	os.cp_all(os.join_path(empty, '.git'), os.join_path(path, '.git'), false)!
 	return path.replace(os.path_separator, '/')
 }
 
@@ -48,7 +54,11 @@ fn joint_tag_manifest(repo string, tag string, manifest string) ! {
 		joint_git(repo, ['add', 'v.mod'])
 	}
 	joint_git(repo, ['commit', '-m', tag, '--', 'v.mod'])
-	joint_git(repo, ['tag', tag])
+	// Write the lightweight tag as Git does, without starting it.
+	tags := os.join_path(repo, '.git', 'refs', 'tags')
+	os.mkdir_all(tags)!
+	assert !os.exists(os.join_path(tags, tag))
+	os.write_file(os.join_path(tags, tag), head_revision(repo) + '\n')!
 }
 
 fn joint_tag(repo string, name string, tag string, deps []string) !string {

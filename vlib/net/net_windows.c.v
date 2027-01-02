@@ -12,6 +12,8 @@ pub const fionbio = C.FIONBIO
 pub const msg_nosignal = 0
 pub const msg_dontwait = 0
 
+const msg_send_dontwait = 0
+
 pub const error_ewouldblock = int(WsaError.wsaewouldblock)
 pub const error_einprogress = int(WsaError.wsaeinprogress)
 pub const error_eagain = int(WsaError.wsaewouldblock) // on windows, is also wsaewouldblock

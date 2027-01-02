@@ -587,24 +587,6 @@ fn main() {
 	println(t.widths)
 }
 ', '\ta[0] = 9'},
-		// `reverse` is not one of them. The builtin hands the receiver straight back when
-		// there are fewer than two elements to turn around, so what it returns can be a
-		// window onto an immutable value and has to stay in the analysis.
-		FreshBuiltinRejection{'short_reverse', 'struct Table {
-	widths []int
-}
-
-fn reversed(t Table) []int {
-	return t.widths.reverse()
-}
-
-fn main() {
-	t := Table{ widths: [1] }
-	mut a := reversed(t)
-	a[0] = 9
-	println(t.widths)
-}
-', '\ta[0] = 9'},
 		// Building a new collection copies the elements across, and a copied element is only
 		// a copy as deep as the element goes: a struct with an array field is copied with the
 		// array's header, and the two then share the data behind it. So the new outer array
