@@ -16862,8 +16862,8 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		// Test files (and the preludes loaded with them) routinely declare tiny
 		// fixture functions like `fn a() {}` and then shadow them freely in the
 		// test bodies, so the notice is pure noise there.
-		mut shadows_fn := !is_regular_v_test_file(tc.cur_file)
-			&& tc.shadowed_local_fn_key(lhs_node.value) != none
+		mut shadows_fn := tc.shadowed_local_fn_key(lhs_node.value) != none
+			&& !is_regular_v_test_file(tc.cur_file)
 		if shadows_fn && tc.imported_module_prefix(lhs_id, lhs_node.value) != none
 			&& !tc.source_module_declares_fn(lhs_node.value) {
 			shadows_fn = false
@@ -16888,7 +16888,10 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		}
 		error_count := tc.errors.len
 		saved_mut_binding_value_id := tc.mut_binding_value_id
-		if lhs_node.value != '_' && tc.decl_lhs_is_mut(node, lhs_id) {
+		// Read from the declaration and its source line alone: the same before
+		// and after the initializer is checked.
+		lhs_is_mut := tc.decl_lhs_is_mut(node, lhs_id)
+		if lhs_node.value != '_' && lhs_is_mut {
 			tc.mut_binding_value_id = int(rhs_id)
 		}
 		tc.fn_context.undefined_variable_context_depth++
@@ -16980,7 +16983,6 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 			i += 2
 			continue
 		}
-		lhs_is_mut := tc.decl_lhs_is_mut(node, lhs_id)
 		tc.check_const_reference_assignment(lhs_id, rhs_id, true, lhs_is_mut)
 		if lhs_node.value != '_' && tc.unsafe_depth == 0
 			&& (lhs_is_mut || tc.slice_expr_base_is_mutable(rhs_id)) {
@@ -18900,7 +18902,7 @@ fn (mut tc TypeChecker) mark_shared_array_binding_owner(name string, owner Scope
 }
 
 fn (tc &TypeChecker) current_binding_is_shared(name string) bool {
-	if name == '' || tc.cur_scope == unsafe { nil } {
+	if name.len == 0 || tc.cur_scope == unsafe { nil } {
 		return false
 	}
 	// Without a `shared` global only the local bindings below can be shared.
@@ -20125,7 +20127,8 @@ fn (mut tc TypeChecker) insert_decl_lhs(lhs_id flat.NodeId, typ Type, is_mut boo
 	}
 	lhs := tc.a.nodes[int(lhs_id)]
 	if lhs.kind in [.ident, .param] && lhs.value.len > 0 {
-		if lhs.value != '_' && (tc.visible_local_scope_owns_name(lhs.value)
+		name_id := lhs.name_id()
+		if lhs.value != '_' && (tc.visible_local_scope_owns_id(name_id)
 			|| tc.visible_mut_param_binding_owns_name(lhs.value))
 			&& !(tc.unsafe_depth > tc.defer_unsafe_depth + 1
 				&& !tc.current_local_scope_owns_name(lhs.value))
@@ -20133,7 +20136,7 @@ fn (mut tc TypeChecker) insert_decl_lhs(lhs_id flat.NodeId, typ Type, is_mut boo
 			tc.record_error(.assignment_mismatch, 'redefinition of `${lhs.value}`', lhs_id)
 			return ScopeBindingOwner{}
 		}
-		owner := tc.cur_scope.insert_with_owner_id(lhs.name_id(), lhs.value, typ)
+		owner := tc.cur_scope.insert_with_owner_id(name_id, lhs.value, typ)
 		if lhs.value != '_' {
 			// The alias marker is keyed by name; an earlier binding of the same name in
 			// a finished sibling scope must not taint this one. check_decl_assign sets
@@ -20199,9 +20202,11 @@ fn (tc &TypeChecker) current_local_scope_owns_name(name string) bool {
 }
 
 fn (mut tc TypeChecker) record_bool_condition_binding(owner ScopeBindingOwner, rhs_id flat.NodeId, typ Type, is_mut bool) {
+	if is_mut || !tc.condition_type_is_bool_like(typ) {
+		return
+	}
 	key := owner.storage_key()
-	if key.len == 0 || is_mut || !tc.condition_type_is_bool_like(typ)
-		|| tc.condition_references_mutable_binding(rhs_id) {
+	if key.len == 0 || tc.condition_references_mutable_binding(rhs_id) {
 		return
 	}
 	tc.fn_context.bool_condition_exprs[key] = rhs_id
@@ -20240,6 +20245,29 @@ fn (tc &TypeChecker) visible_mut_param_binding_owns_name(name string) bool {
 	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return false }
 	return voidptr(owner.scope) == voidptr(param_owner.scope) && owner.index == param_owner.index
 		&& owner.generation == param_owner.generation
+}
+
+// visible_local_scope_owns_id is visible_local_scope_owns_name for the name
+// spelled `id`: every binding is inserted under the id of its name, and a
+// scope whose name mask lacks the id's bit does not bind it.
+@[direct_array_access]
+fn (tc &TypeChecker) visible_local_scope_owns_id(id u32) bool {
+	if id == 0 || tc.cur_scope == unsafe { nil } {
+		return false
+	}
+	bit := scope_id_bit(id)
+	mut scope := unsafe { &Scope(tc.cur_scope) }
+	for scope != unsafe { nil } && voidptr(scope) != voidptr(tc.file_scope) {
+		if scope.name_mask & bit != 0 && scope.own_binding_index(id) >= 0 {
+			return true
+		}
+		if tc.fn_context.closure_scope != unsafe { nil }
+			&& voidptr(scope) == voidptr(tc.fn_context.closure_scope) {
+			return false
+		}
+		scope = scope.parent
+	}
+	return false
 }
 
 fn (tc &TypeChecker) visible_local_scope_owns_name(name string) bool {

@@ -1293,6 +1293,7 @@ pub mut:
 	disable_explicit_mutability      bool
 	fn_ret_types                     map[string]Type
 	fn_ret_types_revision            u64
+	fn_table_epoch                   u64 // see callee_memo_epoch
 	fn_param_types                   map[string][]Type
 	v_fn_semantic_names              map[string]bool
 	c_fn_module_ret_types            map[string]Type
@@ -1663,6 +1664,11 @@ pub mut:
 	selected_file_worklist []string
 	// Only a parallel body scan records its declaration edges directly.
 	selected_edges &SelectedFnEdges = unsafe { nil }
+	// What one reachability walk remembers of its own answers (see SelectedWalkMemo).
+	selected_walk &SelectedWalkMemo = unsafe { nil }
+	// The declared type spellings settled for the file at hand, while the
+	// signature of a top-level declaration is checked (see DeclTypeMemo).
+	decl_type_memo &DeclTypeMemo = unsafe { nil }
 	// The last path segment of every function signature key, armed for the
 	// duration of a reachability walk (see walk_fn_value_decl_key).
 	walk_fn_short_names &WalkFnShortNames = unsafe { nil }
@@ -1730,6 +1736,21 @@ pub mut:
 	// The smartcast keys of the body being checked (see SmartcastKeyFilter);
 	// nil outside check_fn_items_serial.
 	smartcast_key_filter &SmartcastKeyFilter = unsafe { nil }
+	// What the signature tables say about the callees of the bodies being
+	// checked (see CalleeMemo); nil outside check_fn_items_serial.
+	callee_memo &CalleeMemo = unsafe { nil }
+	// should_diagnose_with_dependencies for the function being checked
+	// (see current_fn_is_diagnosed). States: 0 not asked yet, 1 false, 2 true.
+	diagnosed_fn_memo_armed  bool
+	diagnosed_fn_memo_id     int = -1
+	diagnosed_fn_memo_sizes  int
+	diagnosed_fn_memo_flags  int
+	diagnosed_fn_memo_file   string
+	diagnosed_fn_memo_module string
+	diagnosed_fn_memo_states [2]u8
+	// The memo of a batch fork, which lives and dies with the fork's arena and
+	// serves every chunk of the batch.
+	callee_memo_store &CalleeMemo = unsafe { nil }
 	// Nanoseconds spent in the ownership checker's per-fn boundary passes.
 	// Only `-d ownership` builds ever write it (every writer lives in
 	// checker_ownership_d_ownership.v), so plain builds report exactly 0.
@@ -2790,10 +2811,23 @@ fn (mut tc TypeChecker) reserve_node_indexes(a &flat.FlatAst) {
 	tc.comptime_methods_scan_ast = unsafe { nil }
 }
 
+// initialize_node_index_range gives the nodes of a range no parent and no use
+// as a value. Two fills do it: every byte of empty_node, which is -1, is 0xff,
+// and a bool that is false is a zero byte.
 fn (mut tc TypeChecker) initialize_node_index_range(start int, end int) {
-	for i in start .. end {
-		tc.parsed_parents[i] = flat.empty_node
-		tc.value_used_nodes[i] = false
+	count := end - start
+	if start < 0 || count <= 0 || end > tc.parsed_parents.len || end > tc.value_used_nodes.len
+		|| count > max_int / int(sizeof(flat.NodeId)) {
+		for i in start .. end {
+			tc.parsed_parents[i] = flat.empty_node
+			tc.value_used_nodes[i] = false
+		}
+		return
+	}
+	unsafe {
+		// The range was checked above to lie in both arrays.
+		vmemset(&tc.parsed_parents[start], 0xff, count * int(sizeof(flat.NodeId)))
+		vmemset(&tc.value_used_nodes[start], 0, count)
 	}
 }
 
@@ -2835,6 +2869,50 @@ fn (tc &TypeChecker) decl_assign_binds_strings_builder(a &flat.FlatAst, node &fl
 	return lhs.kind == .ident && tc.expr_is_strings_new_builder_call(a.child(node, 1))
 }
 
+// node_index_classes has, for every node kind, node_index_special when
+// fill_node_indexes_range records more of a node of that kind than its
+// children, and node_index_statement when it does not use them as values.
+const node_index_special = u8(1)
+const node_index_statement = u8(2)
+const node_index_classes = build_node_index_classes()
+
+fn build_node_index_classes() [256]u8 {
+	mut classes := [256]u8{}
+	for kind_id in 0 .. 256 {
+		// NodeKind has a byte representation; unused slots get no class.
+		kind := unsafe { flat.NodeKind(kind_id) }
+		if kind in [.directive, .decl_assign, .postfix, .for_in_stmt, .comptime_for, .break_stmt,
+			.continue_stmt, .goto_stmt, .label_stmt, .map_init, .struct_decl] {
+			classes[kind_id] |= node_index_special
+		}
+		if kind in [.expr_stmt, .block, .match_branch, .fn_decl, .comptime_for] {
+			classes[kind_id] |= node_index_statement
+		}
+	}
+	return classes
+}
+
+// node_index_costs is what a node of each kind adds to the check cost of its
+// function, beyond one for itself and two for each child.
+const node_index_costs = build_node_index_costs()
+
+fn build_node_index_costs() [256]u8 {
+	mut costs := [256]u8{}
+	for kind_id in 0 .. 256 {
+		kind := unsafe { flat.NodeKind(kind_id) }
+		costs[kind_id] = match kind {
+			.index { u8(64) }
+			.call { u8(8) }
+			.selector { u8(4) }
+			.infix { u8(8) }
+			.for_stmt, .for_in_stmt { u8(64) }
+			.if_expr, .match_stmt { u8(16) }
+			else { u8(0) }
+		}
+	}
+	return costs
+}
+
 // Ranges start immediately after a declaration, where the running cost resets.
 @[direct_array_access]
 fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end int, collect_parents bool) NodeIndexChunk {
@@ -2849,33 +2927,34 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 	}
 	for parent_idx in start .. end {
 		node := a.node(flat.NodeId(parent_idx))
-		// Only the few declarations that bind a builder have metadata to replay;
-		// deciding it here keeps the replay from revisiting every declaration.
-		if node.kind == .directive
-			|| (node.kind == .decl_assign && tc.decl_assign_binds_strings_builder(a, node)) {
-			chunk.metadata_node_ids << parent_idx
-		}
-		if node.kind in [.postfix, .for_in_stmt, .comptime_for, .break_stmt, .continue_stmt,
-			.goto_stmt, .label_stmt, .map_init] {
-			chunk.preflight_node_ids << parent_idx
-			if node.kind == .label_stmt {
-				chunk.label_count++
+		// One table lookup tells the few kinds with more to record from the rest.
+		kind_class := node_index_classes[int(node.kind)]
+		if kind_class & node_index_special != 0 {
+			// Only the few declarations that bind a builder have metadata to replay;
+			// deciding it here keeps the replay from revisiting every declaration.
+			if node.kind == .directive
+				|| (node.kind == .decl_assign && tc.decl_assign_binds_strings_builder(a, node)) {
+				chunk.metadata_node_ids << parent_idx
+			}
+			if node.kind in [.postfix, .for_in_stmt, .comptime_for, .break_stmt, .continue_stmt,
+				.goto_stmt, .label_stmt, .map_init] {
+				chunk.preflight_node_ids << parent_idx
+				if node.kind == .label_stmt {
+					chunk.label_count++
+				}
+			}
+			if node.kind == .goto_stmt {
+				chunk.has_goto_nodes = true
+			}
+			if node.kind == .struct_decl
+				&& (is_anonymous_aggregate_name(node.value) || node.value.contains('@local@')) {
+				chunk.synthetic_type_ids << parent_idx
 			}
 		}
 		if profile_fn_costs {
 			// Node count alone severely underestimates index-heavy and control-flow
 			// functions, which leaves one parallel checker worker running last.
-			mut node_cost := 1 + int(node.children_count) * 2
-			node_cost += match node.kind {
-				.index { 64 }
-				.call { 8 }
-				.selector { 4 }
-				.infix { 8 }
-				.for_stmt, .for_in_stmt { 64 }
-				.if_expr, .match_stmt { 16 }
-				else { 0 }
-			}
-			fn_cost += node_cost
+			fn_cost += 1 + int(node.children_count) * 2 + int(node_index_costs[int(node.kind)])
 			class := source_node_classes[int(node.kind)]
 			transform_cost += int(class & source_weight_mask)
 			if class & source_event != 0 {
@@ -2898,18 +2977,18 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 				transform_cost = 0
 			}
 		}
-		if node.kind == .goto_stmt {
-			chunk.has_goto_nodes = true
-		}
-		if node.kind == .struct_decl
-			&& (is_anonymous_aggregate_name(node.value) || node.value.contains('@local@')) {
-			chunk.synthetic_type_ids << parent_idx
-		}
-		value_used := node.kind !in [.expr_stmt, .block, .match_branch, .fn_decl, .comptime_for]
-		index_parents := collect_parents && node.children_start >= 0
+		value_used := kind_class & node_index_statement == 0
+		index_children := node.children_start >= 0
 			&& int(node.children_start) + int(node.children_count) <= a.children.len
+		index_parents := collect_parents && index_children
 		for child_idx in 0 .. node.children_count {
-			child := a.child(node, child_idx)
+			// A node whose children lie in the tree reads them straight from
+			// it; the checked accessor answers for any other node.
+			child := if index_children {
+				a.children[int(node.children_start) + child_idx]
+			} else {
+				a.child(node, child_idx)
+			}
 			idx := int(child)
 			if idx < 0 || idx >= a.nodes.len {
 				continue
@@ -4765,6 +4844,7 @@ fn type_id_contains_symbol(type_id u32, name_id u32) bool {
 // filter of private last name segments (private_decl_bloom) in step with the
 // table: it is valid while its count is the table's size.
 fn (mut tc TypeChecker) set_declaration_visibility(name string, visibility DeclarationVisibility) {
+	tc.fn_table_epoch++
 	tc.declaration_visibility[name] = visibility
 	if !visibility.is_pub {
 		tc.private_decl_bloom.add(short_name_view(name))
@@ -5770,6 +5850,17 @@ fn (mut tc TypeChecker) set_struct_fields(name_id u32, fields []StructField, sha
 // Keep the module and type identities distinct without allocating a compound spelling.
 fn c_struct_module_key(module_name string, qname_id u32) u64 {
 	return (u64(flat.source_type_id(module_name)) << 32) | u64(qname_id)
+}
+
+// seed_direct_struct_field_types fills the table of direct struct field types
+// of a compiler build again. The driver attaches a fresh type cache before C
+// generation, which drops the table that registration seeded, and each body
+// batch starts with an empty cache of its own: without the table every batch
+// walks the same large structs again for each field that it reads.
+pub fn (tc &TypeChecker) seed_direct_struct_field_types() {
+	if tc.building_v_fast {
+		tc.cache_direct_struct_field_types()
+	}
 }
 
 // Seed the frozen cache once instead of making every checker batch walk the
@@ -7070,7 +7161,7 @@ pub fn (tc &TypeChecker) shadowed_builtin_const_key_in_module(name string, modul
 }
 
 fn is_main_module_name(module_name string) bool {
-	return module_name.len == 0 || module_name == 'main'
+	return module_name.len == 0 || (module_name.len == 4 && module_name == 'main')
 }
 
 // bare_const_key_is_visible reports whether code in the current module sees the
@@ -8289,7 +8380,57 @@ fn (tc &TypeChecker) private_declaration(name string) ?DeclarationVisibility {
 // private_type_declaration is private_declaration for the type spelled `type_id`;
 // declaration visibility is keyed by symbol text.
 fn (tc &TypeChecker) private_type_declaration(type_id u32) ?DeclarationVisibility {
-	return tc.private_declaration(flat.source_type_name(type_id))
+	return tc.callee_private_declaration(flat.source_type_name(type_id))
+}
+
+// deciding_declaration_visibility returns the visibility of the declaration
+// that decides whether `name` is private, whatever module asks; none when
+// there is no such declaration.
+fn (tc &TypeChecker) deciding_declaration_visibility(name string) ?DeclarationVisibility {
+	mut declaration_name := name
+	if name.contains('.') {
+		receiver_name := owner_name_view(visible_mutation_fn_lookup_name(name))
+		if receiver_id := flat.source_type_existing_id(receiver_name) {
+			if receiver_id in tc.interface_names {
+				// Inherited methods use the base interface's declaration for access checks.
+				declaration_name = tc.interface_method_signature_key(receiver_id,
+					short_name_view(name)) or { name }
+			}
+		}
+	}
+	// Every candidate ends in the last segment of declaration_name, and only a
+	// non-pub entry can be private: a segment no such entry has settles the
+	// lookup without probing the table.
+	if tc.private_decl_bloom.excludes(short_name_view(declaration_name), u64(tc.declaration_visibility.len)) {
+		return none
+	}
+	if visibility := tc.declaration_visibility[declaration_name] {
+		return visibility
+	}
+	// The first declared candidate decides: the generic-free spelling, then each
+	// shorter owner path with its generic-free spelling. A repeated candidate
+	// misses again, so the candidates need no list.
+	if visibility := tc.declaration_visibility_candidate(visible_mutation_fn_lookup_name(declaration_name)) {
+		return visibility
+	}
+	mut shortened := declaration_name
+	for {
+		dot := shortened.index_u8(`.`)
+		if dot < 0 {
+			break
+		}
+		tail := unsafe { shortened.substr_unsafe(dot + 1, shortened.len) }
+		if tail.index_u8(`.`) < 0 {
+			break
+		}
+		shortened = tail
+		if visibility := tc.declaration_visibility_candidate(shortened) {
+			return visibility
+		}
+		visibility := tc.declaration_visibility_candidate(visible_mutation_fn_lookup_name(shortened)) or { continue }
+		return visibility
+	}
+	return none
 }
 
 // private_declaration_any_file is `private_declaration` without the test-file
@@ -8307,53 +8448,8 @@ fn (tc &TypeChecker) private_declaration_any_file(name string) ?DeclarationVisib
 			}
 		}
 	}
-	mut declaration_name := name
-	if name.contains('.') {
-		receiver_name := owner_name_view(visible_mutation_fn_lookup_name(name))
-		if receiver_id := flat.source_type_existing_id(receiver_name) {
-			if receiver_id in tc.interface_names {
-				// Inherited methods use the base interface's declaration for access checks.
-				declaration_name = tc.interface_method_signature_key(receiver_id,
-					short_name_view(name)) or { name }
-			}
-		}
-	}
-	// Every candidate below ends in the last segment of declaration_name, and
-	// only a non-pub entry can be private: a segment no such entry has settles
-	// the lookup without probing the table.
-	if tc.private_decl_bloom.excludes(short_name_view(declaration_name), u64(tc.declaration_visibility.len)) {
-		return none
-	}
-	if visibility := tc.declaration_visibility[declaration_name] {
-		if declaration_visibility_is_private(visibility, tc.cur_module) {
-			return visibility
-		}
-		return none
-	}
-	// The first declared candidate decides: the generic-free spelling, then each
-	// shorter owner path with its generic-free spelling. A repeated candidate
-	// misses again, so the candidates need no list.
-	if visibility := tc.declaration_visibility_candidate(visible_mutation_fn_lookup_name(declaration_name)) {
-		return tc.private_visibility_or_none(visibility)
-	}
-	mut shortened := declaration_name
-	for {
-		dot := shortened.index_u8(`.`)
-		if dot < 0 {
-			break
-		}
-		tail := unsafe { shortened.substr_unsafe(dot + 1, shortened.len) }
-		if tail.index_u8(`.`) < 0 {
-			break
-		}
-		shortened = tail
-		if visibility := tc.declaration_visibility_candidate(shortened) {
-			return tc.private_visibility_or_none(visibility)
-		}
-		visibility := tc.declaration_visibility_candidate(visible_mutation_fn_lookup_name(shortened)) or { continue }
-		return tc.private_visibility_or_none(visibility)
-	}
-	return none
+	visibility := tc.deciding_declaration_visibility(name)?
+	return tc.private_visibility_or_none(visibility)
 }
 
 fn (tc &TypeChecker) declaration_visibility_candidate(candidate string) ?DeclarationVisibility {
@@ -8374,8 +8470,11 @@ fn (tc &TypeChecker) private_visibility_or_none(visibility DeclarationVisibility
 
 @[inline]
 fn declaration_visibility_is_private(visibility DeclarationVisibility, current_module string) bool {
-	same_main_module := visibility.module_name in ['', 'main'] && current_module in ['', 'main']
-	return !visibility.is_pub && visibility.module_name != current_module && !same_main_module
+	// A public declaration or one of the current module is the common case.
+	if visibility.is_pub || visibility.module_name == current_module {
+		return false
+	}
+	return !(visibility.module_name in ['', 'main'] && current_module in ['', 'main'])
 }
 
 fn (mut tc TypeChecker) check_selective_const_imports(node flat.Node, module_path string) {
@@ -9766,6 +9865,7 @@ fn (mut tc TypeChecker) register_mut_receiver_method_with_lowered(name string, l
 }
 
 fn (mut tc TypeChecker) set_mut_receiver_method(name string, lowered_name string) {
+	tc.fn_table_epoch++
 	tc.mut_receiver_methods[name] = true
 	if lowered_name != name {
 		tc.mut_receiver_methods[lowered_name] = true
@@ -9833,6 +9933,7 @@ fn (mut tc TypeChecker) register_fn_name_alias_owned(name string, ret_type Type,
 			}
 		}
 	}
+	tc.fn_table_epoch++
 	if !tc.defer_fn_params {
 		tc.fn_param_types[name] = params
 	}
@@ -9869,6 +9970,7 @@ fn (mut tc TypeChecker) register_fn_name_alias_owned(name string, ret_type Type,
 }
 
 fn (mut tc TypeChecker) register_fn_ancillary_owned(name string, shared_params []bool, is_variadic bool, implicit_veb_ctx bool) {
+	tc.fn_table_epoch++
 	tc.disable_call_flag_bloom()
 	if shared_params.len > 0 {
 		tc.fn_shared_params[name] = shared_params
@@ -9927,6 +10029,7 @@ pub fn (mut tc TypeChecker) unregister_generated_fn_return_type(name string) {
 // register_generated_fn_param_types records a synthesized function signature
 // and keeps the receiver/method suffix index complete for post-check phases.
 pub fn (mut tc TypeChecker) register_generated_fn_param_types(name string, params []Type) {
+	tc.fn_table_epoch++
 	tc.fn_param_types[name] = params
 	tc.add_receiver_method_suffix_index(name)
 	if tc.transform_signature_maps_changed {
@@ -9965,6 +10068,7 @@ fn (mut tc TypeChecker) register_fn_ret_type_text(name string, text_id u32) {
 		}
 		return
 	}
+	tc.fn_table_epoch++
 	tc.fn_ret_type_texts.set_id(name, text_id)
 }
 
@@ -13216,7 +13320,7 @@ fn (mut tc TypeChecker) remember_resolved_call(id flat.NodeId, name string) {
 	if idx < 0 {
 		return
 	}
-	sym := flat.source_type_id(name)
+	sym := tc.callee_symbol_id(name)
 	tc.record_direct_dependency(sym)
 	if tc.needs_sparse_node_write(idx, tc.resolved_calls.len) {
 		tc.sparse_resolved_calls[idx] = sym
@@ -14383,7 +14487,7 @@ fn generated_name_is_c_temporary_name(name string) bool {
 // contain `__` or end with `_`: methods `_b` of `a` and `b` of `a_` would both become
 // `a___b`. A type cannot share the name of a builtin function either, because the call
 // `name(x)` would then be parsed as a cast.
-fn (mut tc TypeChecker) check_generated_type_name(node_id flat.NodeId, node flat.Node, pos token.Pos) {
+fn (mut tc TypeChecker) check_generated_type_name(node_id flat.NodeId, node flat.Node) {
 	if !tc.relaxes_identifier_case(node_id) || !tc.should_check_source_name(node_id) {
 		return
 	}
@@ -14413,12 +14517,12 @@ fn (mut tc TypeChecker) check_generated_type_name(node_id flat.NodeId, node flat
 		}
 	}
 	if name.contains('__') {
-		tc.record_error_at(.duplicate_decl, '${identifier} `${name}` cannot contain `__`, V uses it to build C names', node_id, pos)
+		tc.record_error_at(.duplicate_decl, '${identifier} `${name}` cannot contain `__`, V uses it to build C names', node_id, tc.type_declaration_name_pos(node_id))
 	} else if name.ends_with('_') {
-		tc.record_error_at(.duplicate_decl, '${identifier} `${name}` cannot end with `_`, V uses `__` to build the C names of its members', node_id, pos)
+		tc.record_error_at(.duplicate_decl, '${identifier} `${name}` cannot end with `_`, V uses `__` to build the C names of its members', node_id, tc.type_declaration_name_pos(node_id))
 	}
 	if !name.contains('.') && (tc.fn_type_modules[name] or { '' }) == 'builtin' {
-		tc.record_error_at(.duplicate_decl, 'type `${name}` has the same name as a builtin function', node_id, pos)
+		tc.record_error_at(.duplicate_decl, 'type `${name}` has the same name as a builtin function', node_id, tc.type_declaration_name_pos(node_id))
 	}
 }
 
@@ -15245,8 +15349,10 @@ fn (mut tc TypeChecker) collect_selected_file_called_fns_walk() {
 	saved_memo := tc.body_resolve_memo
 	tc.body_resolve_memo = unsafe { nil }
 	defer { tc.body_resolve_memo = saved_memo }
+	tc.selected_walk = new_selected_walk_memo(tc.fn_ret_types.len)
 	tc.collect_selected_file_root_called_fns()
 	tc.collect_selected_file_called_fns_transitively()
+	tc.selected_walk = unsafe { nil }
 	tc.cur_file = saved_file
 	tc.cur_module = saved_module
 	tc.cur_scope = saved_scope
@@ -15481,9 +15587,9 @@ fn (mut tc TypeChecker) collect_selected_file_fn_body_called_fns(node &flat.Node
 			tc.selected_file_resolve_context_changed()
 		}
 	}
-	for child_id in tc.a.children_of(node) {
-		if tc.a.node(child_id).kind != .param {
-			tc.collect_selected_file_node_called_fns(child_id)
+	for i in 0 .. node.children_count {
+		if tc.a.child_node(node, i).kind != .param {
+			tc.collect_selected_file_node_called_fns(tc.a.child(node, i))
 		}
 	}
 	tc.pop_scope()
@@ -15567,7 +15673,9 @@ fn (mut tc TypeChecker) collect_selected_file_node_called_fns(id flat.NodeId) {
 		else {}
 	}
 
-	for child_id in tc.a.children_of(node) {
+	// By index: a slice of the children for every node of every body adds up.
+	for i in 0 .. node.children_count {
+		child_id := tc.a.child(node, i)
 		// A literal leaf names no function: its visit would only match its kind.
 		if int(child_id) >= 0 && int(child_id) < tc.a.nodes.len
 			&& selected_file_walk_skips_leaf(tc.a.node(child_id)) {
@@ -15593,13 +15701,46 @@ mut:
 	callees    []i32
 }
 
+@[direct_array_access]
 fn (mut tc TypeChecker) enqueue_selected_file_fn(name string) {
+	// The walk finds the same callee through the same string again and again
+	// (see selected_file_declared_method_name_memo): remember what the last
+	// strings led to, by their address.
+	mut memo := tc.selected_walk
+	mut slot := -1
+	mut generation := 0
+	if !isnil(tc.selected_edges) {
+		generation = tc.selected_edges.generation
+	}
+	if !isnil(memo) && name.len > 0 {
+		slot = memo.enqueue_slot(name)
+		known := memo.enqueued[slot]
+		if known.name.str == name.str && known.name.len == name.len {
+			if known.decl >= 0 {
+				mut edges := tc.selected_edges
+				if edges.seen[known.decl] != generation {
+					edges.seen[known.decl] = generation
+					edges.callees << known.decl
+				}
+				return
+			}
+			if known.generation == generation {
+				return
+			}
+		}
+	}
 	if !isnil(tc.selected_edges) {
 		mut edges := tc.selected_edges
 		if di := edges.decls.index[name] {
-			if edges.seen[di] != edges.generation {
-				edges.seen[di] = edges.generation
+			if edges.seen[di] != generation {
+				edges.seen[di] = generation
 				edges.callees << i32(di)
+			}
+			if slot >= 0 {
+				memo.enqueued[slot] = SelectedWalkEnqueued{
+					name: name
+					decl: i32(di)
+				}
 			}
 			return
 		}
@@ -15607,6 +15748,13 @@ fn (mut tc TypeChecker) enqueue_selected_file_fn(name string) {
 	if name !in tc.selected_file_called_fns {
 		tc.selected_file_called_fns[name] = true
 		tc.selected_file_worklist << name
+	}
+	if slot >= 0 {
+		memo.enqueued[slot] = SelectedWalkEnqueued{
+			name:       name
+			decl:       -1
+			generation: generation
+		}
 	}
 }
 
@@ -15819,7 +15967,7 @@ fn (tc &TypeChecker) selected_file_receiver_method_name(base_id flat.NodeId, met
 		recv = recv.base_type
 	}
 	if recv !is Array && recv !is Map {
-		if found := tc.selected_file_declared_method_name(base_type, type_name, method) {
+		if found := tc.selected_file_declared_method_name_memo(base_type, type_name, method) {
 			return known_selected_call(found)
 		}
 	} else if tc.method_suffix_prescreen && tc.top_level_idx.len > 0 && method.index_u8(`.`) < 0
@@ -15876,7 +16024,7 @@ fn (tc &TypeChecker) selected_file_declared_method_name(base_type Type, type_nam
 // receiver_method_name_candidates whose receiver is not spelled as an array or map
 // type: the receiver's own name (plain, then escaped), then `array.m` or `map.m`.
 fn (tc &TypeChecker) selected_file_collection_method_without_collection_decl(base_type Type, recv Type, type_name u32, method string) ?string {
-	if found := tc.selected_file_declared_method_name(base_type, type_name, method) {
+	if found := tc.selected_file_declared_method_name_memo(base_type, type_name, method) {
 		return found
 	}
 	generic := if recv is Array { 'array.${method}' } else { 'map.${method}' }
@@ -17746,10 +17894,18 @@ fn (tc &TypeChecker) bare_generic_decl_type_name_id(type_id u32) ?u32 {
 		return none
 	}
 	if syntax.application_valid() || !syntax.named_type() { return none }
+	qualified_id := tc.qualify_type_name(clean_id)
+	// Only a name with type parameters is returned below. Nearly every queried
+	// name has none: settle it before the scope and module lookups.
+	if clean_id !in tc.struct_generic_params && qualified_id !in tc.struct_generic_params
+		&& clean_id !in tc.sum_generic_params && qualified_id !in tc.sum_generic_params
+		&& clean_id !in tc.type_alias_generic_params && qualified_id !in tc.type_alias_generic_params
+		&& clean_id !in tc.interface_generic_params && qualified_id !in tc.interface_generic_params {
+		return none
+	}
 	if tc.current_scope_type_key(syntax.unqualified()) in tc.concrete_type_scope_keys {
 		return none
 	}
-	qualified_id := tc.qualify_type_name(clean_id)
 	if qualified_id != clean_id && tc.type_name_known_in_current_module(clean_id)
 		&& qualified_id !in tc.struct_generic_params && qualified_id !in tc.sum_generic_params && qualified_id !in tc.type_alias_generic_params && qualified_id !in tc.interface_generic_params {
 		return none
@@ -17953,111 +18109,151 @@ fn (tc &TypeChecker) collect_generic_param_candidates(typ_id u32, mut counts map
 // check_type_string_for_unsupported_generics
 // validates helper state for types.
 fn (mut tc TypeChecker) check_type_string_for_unsupported_generics(typ_id u32, node_id flat.NodeId, generic_params map[u32]bool) {
+	tc.check_type_string_settles(typ_id, node_id, generic_params)
+}
+
+// check_type_string_settles is check_type_string_for_unsupported_generics. It
+// reports whether the spelling is settled: the check leaves it without a report
+// at every node of the file and with every set of type parameters, which
+// a DeclTypeMemo remembers.
+@[direct_array_access]
+fn (mut tc TypeChecker) check_type_string_settles(typ_id u32, node_id flat.NodeId, generic_params map[u32]bool) bool {
 	if flat.source_type_shape(typ_id).has(.builtin_alias) {
-		return
+		return true
 	}
+	if tc.decl_type_memo == unsafe { nil } || !tc.decl_type_memo_ready(node_id) {
+		return tc.check_type_string_parts_settle(typ_id, node_id, generic_params)
+	}
+	mut memo := tc.decl_type_memo
+	slot := decl_type_memo_slot(typ_id)
+	if memo.ids[slot] == typ_id {
+		return true
+	}
+	epoch := memo.epoch
+	settled := tc.check_type_string_parts_settle(typ_id, node_id, generic_params)
+	// The parts of the spelling were looked up in the same context.
+	if settled && memo.epoch == epoch {
+		memo.ids[slot] = typ_id
+	}
+	return settled
+}
+
+fn (mut tc TypeChecker) check_type_string_parts_settle(typ_id u32, node_id flat.NodeId, generic_params map[u32]bool) bool {
 	clean_id := trimmed_source_type_id(typ_id)
 	if clean_id == 0 {
-		return
+		return true
 	}
 	node := tc.a.node(node_id)
 	if node.kind == .sql_expr && node.value.starts_with('querydata ') && clean_id == checker_source_orm_query_data {
-		return
+		return false
 	}
 	if node.kind == .fn_decl && clean_id == flat.source_type_meta {
-		return
+		return false
 	}
 	if clean_id in [flat.source_type_generic, checker_source_params, checker_source_union] {
-		return
+		return true
 	}
 	if clean_id == comptime_source_type_any {
 		tc.record_invalid_any_decl_type(node_id)
-		return
+		return false
 	}
 	syntax := flat.source_type_syntax(clean_id)
 	shape := flat.source_type_shape(clean_id)
 	if syntax.bare_generic() {
 		if node.kind == .ident {
-			return
+			return false
 		}
 		if node.kind == .type_decl && clean_id !in generic_params && !tc.type_name_known(clean_id) {
 			name := flat.source_type_name(clean_id)
 			tc.record_error_at(.unknown_type, 'unknown aliased type `${name}`', node_id, tc.type_diagnostic_pos(node_id, name))
-			return
+			return false
 		}
 	}
 	if shape.has(.pointer) || shape.has(.optional) || shape.has(.shared_type) {
-		tc.check_type_string_for_unsupported_generics(syntax.raw_base(), node_id, generic_params)
-		return
+		return tc.check_type_string_settles(syntax.raw_base(), node_id, generic_params)
 	}
 	if clean_id == checker_source_thread || clean_id == checker_source_chan {
-		return
+		return true
 	}
 	if shape.has(.thread_type) || shape.has(.channel_type) || shape.has(.variadic)
 		|| shape.has(.array_type) {
-		tc.check_type_string_for_unsupported_generics(syntax.raw_base(), node_id, generic_params)
-		return
+		return tc.check_type_string_settles(syntax.raw_base(), node_id, generic_params)
 	}
 	if shape.has(.map_type) {
 		if syntax.bracket_closed() {
-			tc.check_type_string_for_unsupported_generics(syntax.bracket_inner(), node_id, generic_params)
-			tc.check_type_string_for_unsupported_generics(syntax.bracket_base(), node_id, generic_params)
+			inner := tc.check_type_string_settles(syntax.bracket_inner(), node_id, generic_params)
+			base := tc.check_type_string_settles(syntax.bracket_base(), node_id, generic_params)
+			return inner && base
 		}
-		return
+		return true
 	}
 	if shape.has(.leading_bracket) {
 		if syntax.first_bracket_closed() {
-			tc.check_type_string_for_unsupported_generics(syntax.first_bracket_base(), node_id, generic_params)
+			return tc.check_type_string_settles(syntax.first_bracket_base(), node_id, generic_params)
 		}
-		return
+		return true
 	}
 	if syntax.tuple_like() {
+		mut settled := true
 		for part in syntax.checker_tuple_components() {
-			tc.check_type_string_for_unsupported_generics(part, node_id, generic_params)
+			if !tc.check_type_string_settles(part, node_id, generic_params) {
+				settled = false
+			}
 		}
-		return
+		return settled
 	}
 	if shape.has(.function_compact) || shape.has(.function_spaced) {
 		tc.check_fn_type_string_for_unsupported_generics(clean_id, node_id, generic_params)
-		return
+		return false
 	}
 	if syntax.application_valid() {
 		if tc.reject_unsupported_generics {
 			tc.record_unsupported_generic('unsupported generic type application `${flat.source_type_name(clean_id)}`', node_id)
-			return
+			return false
 		}
+		mut settled := syntax.bracket_closed()
 		base_id := trimmed_source_type_id(syntax.application_base())
 		if flat.source_type_syntax(base_id).named_type() && !tc.type_name_known(base_id) {
 			tc.record_unknown_decl_type_id(base_id, node_id)
+			settled = false
 		}
 		if syntax.bracket_closed() {
 			for part in syntax.application_args() {
-				tc.check_type_string_for_unsupported_generics(part, node_id, generic_params)
+				if !tc.check_type_string_settles(part, node_id, generic_params) {
+					settled = false
+				}
 			}
 		}
-		return
+		return settled
 	}
 	clean := flat.source_type_name(clean_id)
 	if syntax.bare_generic() && !tc.type_name_known(clean_id) {
 		if tc.reject_unsupported_generics {
 			tc.record_unsupported_generic('unsupported generic type parameter `${clean}`', node_id)
-			return
+			return false
 		}
 		if clean_id in generic_params || tc.active_generic_param_id(clean_id)
 			|| tc.node_has_enclosing_generic_param(node_id, clean) {
-			return
+			return false
 		}
 	}
-	if syntax.named_type() && !tc.struct_init_is_synthetic_embed(node_id)
-		&& tc.record_invalid_type_module_qualifier(clean, node_id) {
-		return
+	if !syntax.named_type() {
+		return false
 	}
-	if syntax.named_type() && !tc.type_name_known(clean_id) {
+	// A node that skips the lookup of the module qualifier settles nothing for
+	// the nodes that do not.
+	qualifier_checked := !tc.struct_init_is_synthetic_embed(node_id)
+	if qualifier_checked && tc.record_invalid_type_module_qualifier(clean, node_id) {
+		return false
+	}
+	if !tc.type_name_known(clean_id) {
 		if syntax.bare_generic() && tc.unmentioned_generic_type_was_reported(clean, node_id) {
-			return
+			return false
 		}
 		tc.record_unknown_decl_type_id(clean_id, node_id)
+		return false
 	}
+	return qualifier_checked && !syntax.bare_generic()
 }
 
 fn (mut tc TypeChecker) check_sum_type_decl(node_id flat.NodeId, node flat.Node) {
@@ -21934,12 +22130,12 @@ fn (mut tc TypeChecker) check_type_declaration_conflict(node_id flat.NodeId, nod
 	if node.value.starts_with('C.') {
 		return
 	}
-	name_pos := tc.type_declaration_name_pos(node_id)
-	tc.check_generated_type_name(node_id, node, name_pos)
+	// The position of the name is found in the source text: only an error needs it.
+	tc.check_generated_type_name(node_id, node)
 	if node.value == 'IError' && tc.cur_module != 'builtin'
 		&& node.kind in [.struct_decl, .interface_decl] {
 		kind := if node.kind == .struct_decl { 'struct' } else { 'interface' }
-		tc.record_error_at(.duplicate_decl, 'cannot register ${kind} `IError`, it is builtin interface type', node_id, name_pos)
+		tc.record_error_at(.duplicate_decl, 'cannot register ${kind} `IError`, it is builtin interface type', node_id, tc.type_declaration_name_pos(node_id))
 		return
 	}
 	if _ := tc.selective_import_text_candidates(node.value) {
@@ -21949,7 +22145,7 @@ fn (mut tc TypeChecker) check_type_declaration_conflict(node_id flat.NodeId, nod
 			.enum_decl { 'enum' }
 			else { 'alias' }
 		}
-		tc.record_error_at(.duplicate_decl, 'cannot register ${kind} `${node.value}`, this type was already imported', node_id, name_pos)
+		tc.record_error_at(.duplicate_decl, 'cannot register ${kind} `${node.value}`, this type was already imported', node_id, tc.type_declaration_name_pos(node_id))
 		return
 	}
 	previous_id := tc.type_declaration_before(node_id, node.value) or { flat.NodeId(-1) }
@@ -21980,7 +22176,7 @@ fn (mut tc TypeChecker) check_type_declaration_conflict(node_id flat.NodeId, nod
 	} else if node.kind == .enum_decl && !is_builtin_collision {
 		tc.enum_declaration_diagnostic_pos(node_id)
 	} else {
-		name_pos
+		tc.type_declaration_name_pos(node_id)
 	}
 	message := 'cannot register ${kind} `${name}`, another type with this name exists'
 	if node.kind == .struct_decl && has_previous {
@@ -22677,8 +22873,18 @@ fn source_line_start(source string, offset int) int {
 }
 
 fn (tc &TypeChecker) source_for_file(file_id int) ?string {
+	// The bodies checked with one smartcast filter ask for the file they are in.
+	mut filter := tc.smartcast_key_filter
+	if !isnil(filter) && filter.by_file_id == file_id {
+		return filter.by_file_text
+	}
 	file := tc.a.source_files[file_id] or { return none }
-	return tc.source_texts_by_file[file.name] or { return none }
+	source := tc.source_texts_by_file[file.name] or { return none }
+	if !isnil(filter) {
+		filter.by_file_id = file_id
+		filter.by_file_text = source
+	}
+	return source
 }
 
 fn (tc &TypeChecker) source_for_span(pos token.Pos) ?string {

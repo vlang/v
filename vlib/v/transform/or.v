@@ -1781,7 +1781,8 @@ fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 	}
 	mut then_stmts := []NodeId{}
 	t.drain_pending(mut then_stmts)
-	if !isnil(t.tc) {
+	// Only the ownership checker records multi-return slots to clone.
+	if ownership_checker_compiled() && !isnil(t.tc) {
 		if field_types := t.multi_return_types_for_expr(expr_id, 0) {
 			for i, field_type in field_types {
 				if !t.tc.ownership_multi_return_slot_needs_clone(expr_id, i) { continue }

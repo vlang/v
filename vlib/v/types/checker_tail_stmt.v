@@ -1130,6 +1130,23 @@ fn (tc &TypeChecker) expr_contains_invalid_variable_binding(id flat.NodeId) bool
 }
 
 fn (tc &TypeChecker) condition_type_is_bool_like(typ &Type) bool {
+	// type_compatible with `bool` accepts only a boolean among the primitives,
+	// and no string or plain struct: it gives these neither an equal spelling
+	// nor an unknown part, an alias, or generic arguments to match through.
+	match typ {
+		Primitive {
+			return typ.props.has(.boolean)
+		}
+		String {
+			return false
+		}
+		Struct {
+			if !flat.source_type_shape(typ.name_id).has(.bracketed) {
+				return false
+			}
+		}
+		else {}
+	}
 	return tc.type_compatible(typ, Type(bool_))
 }
 
@@ -5084,8 +5101,10 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 				tc.check_node(field_id)
 				continue
 			}
-			if deprecation := tc.deprecated_symbols['${init_name}.${field.value}'] {
-				tc.record_deprecation(field_id, 'field', deprecation, tc.struct_init_field_deprecation_pos(field))
+			if !tc.no_deprecated_member(field.value) {
+				if deprecation := tc.deprecated_symbols['${init_name}.${field.value}'] {
+					tc.record_deprecation(field_id, 'field', deprecation, tc.struct_init_field_deprecation_pos(field))
+				}
 			}
 			value_id := tc.a.child(&field, 0)
 			mut expected := builtin_void_type
@@ -7549,6 +7568,87 @@ fn (mut tc TypeChecker) register_c_selector(id flat.NodeId, node flat.Node) bool
 	return true
 }
 
+// selector_struct_is_open reports that a selector on the struct `struct_id` has
+// no visibility error to report here: the struct is not private to the current
+// module and file, and its fields are those of the current module, which
+// struct_field_is_private_outside_module settles first. The answer is remembered
+// for the work item being checked, while the module, the file and the tables
+// that decide it stay as they are; false only says that the checks have to run.
+@[direct_array_access]
+fn (tc &TypeChecker) selector_struct_is_open(struct_id u32) bool {
+	mut memo := tc.body_resolve_memo
+	if isnil(memo) || !memo.active {
+		return false
+	}
+	tables := (u64(tc.declaration_visibility.len) << 42) ^ (u64(tc.struct_modules.len) << 21) ^ u64(tc.interface_names.len)
+	epoch := tc.callee_memo_epoch()
+	slot := int(struct_id & 15)
+	if memo.open_struct_tables != tables || memo.open_struct_epoch != epoch
+		|| !same_string(memo.open_struct_module, tc.cur_module)
+		|| !same_string(memo.open_struct_file, tc.cur_file) {
+		memo.open_structs = [16]u32{}
+		memo.open_struct_closed = 0
+		memo.open_struct_tables = tables
+		memo.open_struct_epoch = epoch
+		memo.open_struct_module = tc.cur_module
+		memo.open_struct_file = tc.cur_file
+	} else if memo.open_structs[slot] == struct_id {
+		return memo.open_struct_closed & (u32(1) << slot) == 0
+	}
+	if struct_id == 0 {
+		return false
+	}
+	is_open := tc.selector_struct_is_open_now(struct_id)
+	memo.open_structs[slot] = struct_id
+	if is_open {
+		memo.open_struct_closed &= ~(u32(1) << slot)
+	} else {
+		memo.open_struct_closed |= u32(1) << slot
+	}
+	return is_open
+}
+
+fn (tc &TypeChecker) selector_struct_is_open_now(struct_id u32) bool {
+	// A C or JS name is private by rules of its own (see private_declaration_any_file).
+	query := flat.source_type_query(struct_id)
+	if query.has(.c_prefix) || query.has(.js_prefix) {
+		return false
+	}
+	decl_mod := tc.struct_module_for_type(struct_id)
+	if !(decl_mod == '' || decl_mod == tc.cur_module
+		|| (decl_mod == 'main' && tc.cur_module in ['', 'main'])) {
+		return false
+	}
+	return tc.private_type_declaration(struct_id) == none
+}
+
+// no_deprecated_member reports that no deprecated symbol is named
+// `<owner>.<member>`, whatever the owner: every such key ends in the last name
+// segment of `member`, and no deprecated symbol has that segment. A program has
+// few deprecated symbols, so a small filter over their last segments, filled
+// once for the work item being checked, saves building the key of each field.
+@[direct_array_access]
+fn (tc &TypeChecker) no_deprecated_member(member string) bool {
+	count := tc.deprecated_symbols.len
+	if count == 0 {
+		return true
+	}
+	mut memo := tc.body_resolve_memo
+	if count > 64 || isnil(memo) || !memo.active {
+		return false
+	}
+	if memo.deprecated_count != count {
+		memo.deprecated_members = [4]u64{}
+		for key, _ in tc.deprecated_symbols {
+			bit := name_bloom_bit(short_name_view(key)) & 255
+			memo.deprecated_members[bit >> 6] |= u64(1) << (bit & 63)
+		}
+		memo.deprecated_count = count
+	}
+	bit := name_bloom_bit(short_name_view(member)) & 255
+	return memo.deprecated_members[bit >> 6] & (u64(1) << (bit & 63)) == 0
+}
+
 fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 	if tc.ravenscar_modules.len > 0 && tc.ravenscar_modules[tc.cur_module] && node.children_count == 1 {
 		base := tc.a.child_node(node, 0)
@@ -7576,12 +7676,18 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		tc.check_comptime_field_selector(id, node, '', ComptimeStaticFieldCases{})
 		return
 	}
-	if tc.check_unbound_instance_method_value(id, node) {
+	base_id := tc.a.child(&node, 0)
+	base := tc.a.nodes[int(base_id)]
+	// Most selectors are on a name that is a value here. Such a selector is no
+	// namespace member and, unless the name is `C`, selector_fn_value_key has no
+	// function for it: the three questions below that start by looking the name
+	// up in the scopes are settled by looking it up once.
+	base_is_value := base.kind == .ident && tc.ident_resolves_to_value(base.value)
+	names_no_fn := base_is_value && base.value != 'C'
+	if !names_no_fn && tc.check_unbound_instance_method_value(id, node) {
 		return
 	}
 	// Check imported enum visibility before resolving a valid member.
-	base_id := tc.a.child(&node, 0)
-	base := tc.a.nodes[int(base_id)]
 	if base.kind == .selector && base.children_count > 0 {
 		module_node := tc.a.child_node(&base, 0)
 		if module_node.kind == .ident && tc.has_active_import(module_node.value)
@@ -7633,7 +7739,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		tc.record_error_at(.assignment_mismatch, 'should not create object instance on the heap to simply access a member', id, token.new_span(node.pos.id, base.pos.offset, node.pos.end))
 		return
 	}
-	if tc.is_namespace_selector(node, base) {
+	if !base_is_value && tc.is_namespace_selector(node, base) {
 		module_name := tc.resolve_import_alias(base.value) or { base.value }
 		display_module_name := tc.current_file_import_path_for_alias(base.value) or { module_name }
 		display_type_name := '${display_module_name}.${node.value}'
@@ -7749,7 +7855,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		}
 		return
 	}
-	if tc.register_selector_fn_value(id, node) {
+	if !names_no_fn && tc.register_selector_fn_value(id, node) {
 		return
 	}
 	tc.check_storage_path_base_node(base_id)
@@ -7951,7 +8057,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 	// Every branch below only records an error at this selector. Phases after the
 	// check (trust_checked_expr_types) select again mostly code that cannot be
 	// diagnosed, so they test that first; the check itself diagnoses nearly all.
-	if visibility_recv is Struct
+	if visibility_recv is Struct && !tc.selector_struct_is_open(visibility_recv.source_type_id())
 		&& (!tc.trust_checked_expr_types || tc.should_diagnose(id))
 		&& !tc.expr_is_rooted_in_c_namespace(base_id) {
 		if visibility := tc.private_type_declaration(visibility_recv.source_type_id()) {
@@ -8002,8 +8108,10 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		}
 	}
 	if clean_recv is Struct {
-		if deprecation := tc.deprecated_symbols['${clean_recv.name()}.${node.value}'] {
-			tc.record_deprecation(id, 'field', deprecation, tc.node_value_diagnostic_pos(id))
+		if !tc.no_deprecated_member(node.value) {
+			if deprecation := tc.deprecated_symbols['${clean_recv.name()}.${node.value}'] {
+				tc.record_deprecation(id, 'field', deprecation, tc.node_value_diagnostic_pos(id))
+			}
 		}
 		field_candidates := flat.TypeTextList{ ids: tc.embedded_field_candidates(clean_recv.source_type_id(), node.value) }.names()
 		if field_candidates.len > 1 {
@@ -17901,6 +18009,13 @@ pub fn (tc &TypeChecker) sum_variant_type_for_pattern(sum_name_id u32, variant_n
 		}
 	}
 	result := tc.sum_variant_type_for_pattern_depth(sum_name_id, variant_name_id, 0) or { u32(0) }
+	if !isnil(context) && cache.sum_variant_pattern_recent == context
+		&& cache.sum_variant_pattern_recent_count == cache.sum_variant_pattern_entries.len {
+		// The context found above is still this file's and module's.
+		context.values[key] = result
+		if result == 0 { return none }
+		return result
+	}
 	// Resolution can populate this context recursively; acquire its current tables again.
 	mut file_entries := cache.sum_variant_pattern_entries[tc.cur_file] or {
 		created := &SumVariantPatternFileEntries{ file: tc.cur_file.clone() }
@@ -20685,6 +20800,27 @@ mut:
 	// A slot is read only after its node id and generation match. Initialize
 	// entries when publishing a call result, avoiding 2048 unused defaults.
 	call_infos []CallInfo = empty_call_info_memo()
+	// open_structs are structs for which selector_struct_is_open was answered in
+	// the module and file named beside them, while the tables that decide it are
+	// as they were; a bit of open_struct_closed marks a slot whose answer is no.
+	open_structs       [16]u32
+	open_struct_closed u32
+	open_struct_module string
+	open_struct_file   string
+	open_struct_tables u64
+	open_struct_epoch  u64
+	// deprecated_members has a bit for the last name segment of every deprecated
+	// symbol, of which there were deprecated_count (see no_deprecated_member).
+	deprecated_members [4]u64
+	deprecated_count   int = -1
+	// plain_primitive_ops are the operators, each with the spelling of a builtin
+	// primitive, that infix_operator_signature found no method for in the module
+	// and file named beside them (see primitive_has_no_operator).
+	plain_primitive_ops       [32]u64
+	plain_primitive_op_module string
+	plain_primitive_op_file   string
+	plain_primitive_op_epoch  u64
+	plain_primitive_op_sizes  u64 = max_u64
 }
 
 fn empty_call_info_memo() []CallInfo {
@@ -20735,6 +20871,11 @@ fn (mut memo BodyResolveMemo) begin(lo int, hi int) {
 	memo.hi = hi
 	memo.advance_call_generation()
 	memo.type_generation = 1
+	// The two member filters are filled again for every work item: nothing tells
+	// whether a table was collected again since the previous one.
+	memo.open_struct_tables = max_u64
+	memo.deprecated_count = -1
+	memo.plain_primitive_op_sizes = max_u64
 	if memo.types.len < span {
 		// A type is read only after its filled byte is set for this function.
 		memo.types = unsafe { []&Type{len: span} }
@@ -23831,8 +23972,65 @@ fn (tc &TypeChecker) c_struct_infix_operator_call_info(op flat.Op, lhs Type) ?Ca
 	return tc.c_struct_operator_call_info(lhs, fallback, tc.cur_file, tc.cur_module)
 }
 
+// plain_primitive_op_key names the pair in BodyResolveMemo.plain_primitive_ops.
+@[inline]
+fn plain_primitive_op_key(op flat.Op, name_id u32) u64 {
+	return (u64(op) + 1) << 32 | u64(name_id)
+}
+
+// primitive_ops_memo returns the memo of the work item being checked, with its
+// plain_primitive_ops emptied unless they were found with the signatures, the
+// declared types, the module and the file of now: an operator method of a
+// primitive can only come from those. It is unsafe because it returns nil when
+// no work item is being checked: both callers test for that.
+@[unsafe]
+fn (tc &TypeChecker) primitive_ops_memo() &BodyResolveMemo {
+	mut memo := tc.body_resolve_memo
+	if isnil(memo) || !memo.active {
+		return unsafe { nil }
+	}
+	epoch := tc.callee_memo_epoch()
+	sizes := tc.callee_memo_table_sizes() + u64(tc.struct_generic_params.len) +
+		u64(tc.type_alias_generic_params.len)
+	if memo.plain_primitive_op_sizes != sizes || memo.plain_primitive_op_epoch != epoch
+		|| !same_string(memo.plain_primitive_op_module, tc.cur_module)
+		|| !same_string(memo.plain_primitive_op_file, tc.cur_file) {
+		memo.plain_primitive_ops = [32]u64{}
+		memo.plain_primitive_op_sizes = sizes
+		memo.plain_primitive_op_epoch = epoch
+		memo.plain_primitive_op_module = tc.cur_module
+		memo.plain_primitive_op_file = tc.cur_file
+	}
+	return memo
+}
+
+// primitive_has_no_operator reports that infix_operator_signature already
+// found no method of `op` for the builtin primitive spelled `name_id` here.
+@[direct_array_access]
+fn (tc &TypeChecker) primitive_has_no_operator(op flat.Op, name_id u32) bool {
+	memo := unsafe { tc.primitive_ops_memo() }
+	if isnil(memo) {
+		return false
+	}
+	return memo.plain_primitive_ops[int((name_id ^ u32(op)) & 31)] == plain_primitive_op_key(op, name_id)
+}
+
+@[direct_array_access]
+fn (tc &TypeChecker) remember_primitive_without_operator(op flat.Op, name_id u32) {
+	mut memo := unsafe { tc.primitive_ops_memo() }
+	if !isnil(memo) {
+		memo.plain_primitive_ops[int((name_id ^ u32(op)) & 31)] = plain_primitive_op_key(op, name_id)
+	}
+}
+
 fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperatorSignature {
 	op_name := infix_operator_name(op) or { return none }
+	// Most operands are plain numbers and booleans, which declare no operator:
+	// the search below ends where remember_primitive_without_operator is called,
+	// under the spelling resolve_type_name_for_method gives a primitive.
+	if lhs is Primitive && tc.primitive_has_no_operator(op, primitive_source_type_id(lhs.props, lhs.size)) {
+		return none
+	}
 	underlying := unalias_and_unwrap_pointer_type(lhs)
 	if underlying is Struct && flat.source_type_query(underlying.source_type_id()).has(.c_prefix) {
 		info := tc.c_struct_infix_operator_call_info(op, lhs) or { return none }
@@ -23878,7 +24076,9 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 			}
 		}
 		method_name := '${flat.source_type_name(lhs_name)}.${op_name}'
+		mut declared := false
 		if ret := tc.fn_ret_types[method_name] {
+			declared = true
 			if params := tc.fn_param_types[method_name] {
 				if params.len > 0 && (tc.receiver_compatible(lhs, params[0])
 					|| tc.receiver_compatible(receiver_type, params[0])) {
@@ -23896,6 +24096,11 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 			// named generic structs/aliases can supply the remaining fallback.
 			if receiver_type is Primitive && is_builtin_type_name_id(lhs_name)
 				&& !tc.primitive_infix_has_generic_receiver_candidate(lhs_name) {
+				// With no signature under the method's name at all, the answer
+				// depends on the operator and the spelling alone.
+				if !declared && lhs is Primitive {
+					tc.remember_primitive_without_operator(op, lhs_name)
+				}
 				continue
 			}
 			info := tc.resolve_generic_struct_method(lhs_name, op_name) or { continue }

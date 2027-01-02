@@ -149,6 +149,12 @@ mut:
 	name_writes    map[string][]bool
 	queried_name   string
 	queried_writes []bool
+	// The source text last read for a node of the bodies checked with this
+	// filter (see checked_body_source_text): the nodes of a body share a file.
+	source_id    int = -1
+	source       string
+	by_file_id   int = -1
+	by_file_text string
 }
 
 const smartcast_key_filter_linear = 16
@@ -247,6 +253,24 @@ fn (tc &TypeChecker) collect_smartcast_keys(mut filter SmartcastKeyFilter) {
 		}
 	}
 	filter.ready = true
+}
+
+// checked_body_source_text is `tc.source_texts_by_id[file_id]`. While function
+// bodies are checked (see check_fn_items_serial) the source texts are complete,
+// and the text of the file asked for last is answered without a map lookup.
+@[inline]
+fn (tc &TypeChecker) checked_body_source_text(file_id int) ?string {
+	mut filter := tc.smartcast_key_filter
+	if isnil(filter) {
+		return tc.source_texts_by_id[file_id] or { return none }
+	}
+	if filter.source_id == file_id {
+		return filter.source
+	}
+	source := tc.source_texts_by_id[file_id] or { return none }
+	filter.source_id = file_id
+	filter.source = source
+	return source
 }
 
 @[inline]

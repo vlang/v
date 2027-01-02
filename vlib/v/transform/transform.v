@@ -282,6 +282,7 @@ mut:
 	// repeated uses of the same array constant in one transform worker.
 	const_array_fixed_storage_cache     map[string]i8
 	enum_selector_filter                &EnumSelectorNameFilter = unsafe { nil }
+	struct_field_name_filter            &StructFieldNameFilter  = unsafe { nil }
 	enum_unqualified_index              &EnumUnqualifiedIndex   = unsafe { nil }
 	enum_types                          map[u32][]string
 	enum_explicit_first_values          map[u32]bool // the first member has a value, maybe not 0
@@ -2250,7 +2251,20 @@ fn transform_after_prepare(mut t Transformer, mut a flat.FlatAst, _used_fns map[
 	used_log_was_active := t.used_fns_log_active
 	used_log_start := t.used_fns_log.len
 	t.used_fns_log_active = true
+	if !isnil(t.tc) {
+		// Resolving a selector first asks whether any static type method has its
+		// name. Only a helper that keeps no arena of its own for merging listed the
+		// names; the others, and a serial run, built the candidate type names of
+		// every selector whose base is no value. List them once for the stage: the
+		// workers fork their checkers from this one and take the list along.
+		t.tc.refresh_transform_static_method_names()
+	}
 	was_parallel := t.transform_all_dispatch(want_parallel)
+	if !isnil(t.tc) {
+		// A run of batches on this transformer dropped the list with its last one,
+		// and the bodies lowered below resolve selectors as well.
+		t.tc.refresh_transform_static_method_names()
+	}
 	impl_sw.restart()
 	t.retain_current_worker_scope_all()
 	t.apply_ignored_comptime_for_nodes()
@@ -2293,6 +2307,8 @@ fn transform_after_prepare(mut t Transformer, mut a flat.FlatAst, _used_fns map[
 	// arena; drop the master checker's pointer before the driver releases it.
 	if !isnil(t.tc) {
 		t.tc.reset_body_resolve_memo()
+		// So was the list of static method names.
+		t.tc.forget_transform_static_method_names()
 	}
 	t.used_fns_log_active = used_log_was_active
 	t.release_finished_scratch()
@@ -3316,6 +3332,7 @@ fn (mut t Transformer) prepare() {
 	mut psw := time.new_stopwatch()
 	t.collect_types()
 	t.prepare_enum_selector_filter()
+	t.prepare_struct_field_name_filter()
 	t.rebuild_struct_autostr_recurse_index()
 	if !t.defer_pre_scan_indexes {
 		t.build_source_parent_index()
@@ -4235,13 +4252,25 @@ fn (mut t Transformer) reset_var_types() {
 	if !isnil(t.var_type_cache) {
 		t.var_type_cache.clear()
 	}
-	t.fn_value_locals.clear()
-	t.mut_param_values.clear()
-	t.fixed_array_param_values.clear()
+	if t.fn_value_locals.len > 0 {
+		t.fn_value_locals.clear()
+	}
+	if t.mut_param_values.len > 0 {
+		t.mut_param_values.clear()
+	}
+	if t.fixed_array_param_values.len > 0 {
+		t.fixed_array_param_values.clear()
+	}
 	t.interface_var_concrete_types.clear()
-	t.addr_lvalue_pointer_locals.clear()
-	t.orm_initialized_fields.clear()
-	t.sql_query_data_aliases.clear()
+	if t.addr_lvalue_pointer_locals.len > 0 {
+		t.addr_lvalue_pointer_locals.clear()
+	}
+	if t.orm_initialized_fields.len > 0 {
+		t.orm_initialized_fields.clear()
+	}
+	if t.sql_query_data_aliases.len > 0 {
+		t.sql_query_data_aliases.clear()
+	}
 }
 
 // detach_function_local_state preserves the outer containers while a lifted
@@ -6415,6 +6444,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 			map[string]i8{}
 		}
 		enum_selector_filter:                   t.enum_selector_filter
+		struct_field_name_filter:               t.struct_field_name_filter
 		enum_types:                             t.enum_types
 		enum_explicit_first_values:             t.enum_explicit_first_values
 		enum_backing_types:                     t.enum_backing_types
@@ -9721,36 +9751,80 @@ fn ordinary_escape_param_may_borrow_local(typ types.Type, depth int) bool {
 	}
 }
 
+// Outcome bits of escape_subtree_scan_need.
+// `hard`: the subtree can seed or mark an effective escape: run the walk.
+// `soft`: the subtree holds a construct that the walk reacts to only through
+// call provenance (mark_call_provenance_argument_escapes); every other mark it
+// could cause lands on caller-owned storage, which no declaration of this frame
+// is moved for.
+// `reach`: the frame holds a narrow-scalar Result unwrap, which turns call
+// provenance on (see scalar_result_reach).
+const escape_need_soft = 1
+const escape_need_reach = 2
+const escape_need_hard = 4
+
+@[inline]
+fn escape_need_requires_scan(need int) bool {
+	return need & escape_need_hard != 0
+		|| need & (escape_need_soft | escape_need_reach) == (escape_need_soft | escape_need_reach)
+}
+
+// escape_scan_may_be_needed reports whether the full escape walk can record an
+// effective mark for this body. A body with only `soft` constructs is skipped
+// when call provenance stays off for the whole frame.
 fn (mut t Transformer) escape_scan_may_be_needed(body_ids []NodeId) bool {
+	mut need := 0
 	for id in body_ids {
-		if t.escape_subtree_may_need_scan(id) { return true }
+		need |= t.escape_subtree_scan_need(id, false)
+		if escape_need_requires_scan(need) { return true }
 	}
 	return false
 }
 
-// escape_arg_is_frame_independent reports whether an argument or receiver is
-// rooted at a `mut`/`&` parameter (or has no local root at all). Its address
-// then points into caller-owned storage: the escape walk may record that root,
+// EscapeArgStorage says whose storage an argument or receiver is rooted at.
+enum EscapeArgStorage {
+	frame      // a local or a by-value parameter of this frame
+	caller_ref // a non-mut parameter of pointer type
+	caller_mut // a `mut`/`&` parameter, or no local root at all
+}
+
+// escape_name_is_caller_storage reports whether `name` is a `mut`/`&` parameter or
+// a parameter of pointer type. Its referent is owned by the caller: the escape walk
+// may record the name as an address source, but heap_fixed_array_view_params skips
+// such parameters and no declaration of this frame can carry their name.
+@[inline]
+fn (t &Transformer) escape_name_is_caller_storage(name string) bool {
+	return t.mut_param_values[name] || t.var_is_ref_param(name)
+}
+
+// escape_arg_storage classifies the root of an argument or receiver. The address
+// of caller storage points outside this frame: the escape walk records that root,
 // but no declaration in this frame is moved to the heap because of it.
 @[direct_array_access]
-fn (t &Transformer) escape_arg_is_frame_independent(id NodeId) bool {
+fn (t &Transformer) escape_arg_storage(id NodeId) EscapeArgStorage {
 	mut cur := id
 	for t.valid_node_id(cur) {
 		node := t.node_value(cur)
 		match node.kind {
 			.ident {
-				return node.value_text().len == 0 || t.mut_param_values[node.value_text()]
+				name := node.value_text()
+				if name.len == 0 || t.mut_param_values[name] { return .caller_mut }
+				return if t.var_is_ref_param(name) {
+					EscapeArgStorage.caller_ref
+				} else {
+					EscapeArgStorage.frame
+				}
 			}
 			.paren, .cast_expr, .selector, .index, .prefix, .or_expr, .expr_stmt {
-				if node.children_count == 0 { return true }
+				if node.children_count == 0 { return .caller_mut }
 				cur = t.first_child(node)
 			}
 			else {
-				return true
+				return .caller_mut
 			}
 		}
 	}
-	return true
+	return .caller_mut
 }
 
 // escape_arg_value_contains_fixed_array mirrors the value-type test of
@@ -9781,7 +9855,7 @@ fn (mut t Transformer) escape_arg_value_contains_fixed_array(arg_id NodeId) bool
 // escape_arg_may_mark_fixed_array_view mirrors the final test of
 // mark_fixed_array_reference_argument_escape: the referenced value must be
 // stack-local storage that holds an inline fixed array.
-fn (mut t Transformer) escape_arg_may_mark_fixed_array_view(arg_id NodeId, local_stack_names map[string]bool, amp_ptrs map[string]bool, ptr_aliases map[string]string) bool {
+fn (mut t Transformer) escape_arg_may_mark_fixed_array_view(arg_id NodeId, local_stack_names map[string]bool, amp_ptrs map[string]bool, amp_sources map[string][]string, ptr_aliases map[string]string) bool {
 	mut value_id := arg_id
 	for t.valid_node_id(value_id) {
 		node := t.node_value(value_id)
@@ -9795,6 +9869,17 @@ fn (mut t Transformer) escape_arg_may_mark_fixed_array_view(arg_id NodeId, local
 	value := t.checked_node(value_id) or { return false }
 	if value.kind == .index && value.value == 'range' && value.children_count > 0 {
 		value_id = t.first_child(value)
+	}
+	if t.escaping_fixed_array_view_sources.len > 0 {
+		// The mark is an entry for every source of the value's root. A root without
+		// recorded address sources or aliases is its own only source (see
+		// escape_address_sources): once it is marked, this argument adds nothing.
+		if root := t.escape_address_root_name(value_id) {
+			if root in t.escaping_fixed_array_view_sources && root !in amp_sources
+				&& root !in ptr_aliases {
+				return false
+			}
+		}
 	}
 	if !t.escape_address_expr_is_stack_local(value_id, local_stack_names, amp_ptrs, ptr_aliases) {
 		return false
@@ -9830,77 +9915,268 @@ fn (mut t Transformer) cached_escape_value_contains_fixed_array(value_type &type
 	return value_type is types.ArrayFixed
 }
 
-// escape_call_args_contain_fixed_array checks the receiver and every argument
-// of a call. With `skip_caller_storage`, arguments rooted at a `mut`/`&`
-// parameter are ignored (see escape_arg_is_frame_independent).
-fn (mut t Transformer) escape_call_args_contain_fixed_array(node Node, skip_caller_storage bool) bool {
-	if node.children_count == 0 { return false }
+// escape_fixed_array_arg_need classifies one receiver or argument handed to a
+// reference parameter: only inline fixed-array storage can be retained as a view
+// (see mark_fixed_array_reference_argument_escape), and the mark lands on the
+// argument's root.
+fn (mut t Transformer) escape_fixed_array_arg_need(arg_id NodeId) int {
+	storage := t.escape_arg_storage(arg_id)
+	if storage == .caller_mut || !t.escape_arg_value_contains_fixed_array(arg_id) { return 0 }
+	return if storage == .frame { escape_need_hard } else { escape_need_soft }
+}
+
+// escape_call_fixed_array_arg_need checks the receiver and every argument of a
+// call. `name` is the checked callee, or empty. As in
+// mark_fixed_array_reference_argument_escapes, a C function keeps no view, and a
+// receiver that the callee provably borrows is not marked.
+fn (mut t Transformer) escape_call_fixed_array_arg_need(name string, node Node) int {
+	if node.children_count == 0 { return 0 }
+	mut need := 0
 	callee := t.first_child_node(node)
 	if is_selector(callee) {
-		receiver_id := t.first_child(callee)
-		if !(skip_caller_storage && t.escape_arg_is_frame_independent(receiver_id))
-			&& t.escape_arg_value_contains_fixed_array(receiver_id) {
-			return true
+		need |= t.escape_fixed_array_arg_need(t.first_child(callee))
+		if need & escape_need_hard != 0 {
+			if name.len == 0 || !t.fixed_array_call_param_borrows(name, node, 0) { return need }
+			need = escape_need_soft
 		}
 	}
 	for i in 1 .. node.children_count {
-		arg_id := t.child(node, i)
-		if !(skip_caller_storage && t.escape_arg_is_frame_independent(arg_id))
-			&& t.escape_arg_value_contains_fixed_array(arg_id) {
+		need |= t.escape_fixed_array_arg_need(t.child(node, i))
+		if need & escape_need_hard != 0 { break }
+	}
+	if need & escape_need_hard != 0 && name.starts_with('C.') { return escape_need_soft }
+	return need
+}
+
+// escape_call_has_implicit_reference_arg mirrors call_has_local_reference_value_arg,
+// the gate of mark_implicit_reference_argument_escapes: a `mut` argument or a struct
+// value passed by name can have its address taken implicitly. Arguments rooted at
+// caller storage are left out: the mark would land on that parameter.
+fn (t &Transformer) escape_call_has_implicit_reference_arg(call Node) bool {
+	for child_idx in 1 .. call.children_count {
+		mut arg_id := t.child(call, child_idx)
+		mut arg := t.node_value(arg_id)
+		if arg.is_mut {
+			if root := t.escape_address_root_name(arg_id) {
+				if !t.escape_name_is_caller_storage(root) { return true }
+			}
+		}
+		for arg.kind in [.paren, .expr_stmt] && arg.children_count == 1 {
+			arg_id = t.first_child(arg)
+			arg = t.a.nodes[arg_id]
+		}
+		if arg.kind == .ident && !t.escape_name_is_caller_storage(arg.value_text())
+			&& escape_type_is_struct_value(t.tc.resolve_type(arg_id)) {
 			return true
 		}
 	}
 	return false
 }
 
+// escape_address_of_scan_need classifies an explicit `&expr`. `flow` says whether
+// its value can reach a position that the walk reads address sources from.
+fn (mut t Transformer) escape_address_of_scan_need(id NodeId, node Node, flow bool) int {
+	operand_id := t.first_child(node)
+	root := t.escape_address_root_name(operand_id) or {
+		// `&Struct{}` or `&call()` addresses a temporary: it has no address source.
+		return escape_need_soft
+	}
+	// `&param.field` points into caller storage. `&param` itself can still be the
+	// initializer of an escaping pointer local (see try_heap_escaping_amp).
+	if t.a.nodes[int(operand_id)].kind != .ident && t.escape_name_is_caller_storage(root) {
+		return escape_need_soft
+	}
+	// An address that no declaration, store, append or `return` receives is lent
+	// to a call or compared: only a view of inline fixed-array storage or an
+	// implicit `mut` reference can still be retained.
+	if !flow && !node.is_mut && !t.escape_arg_value_contains_fixed_array(id) {
+		return escape_need_soft
+	}
+	return escape_need_hard
+}
+
+// escape_unresolved_call_scan_need classifies a call that the checker did not
+// resolve to a declared function: a compiler builtin method (`flags.has(..)`,
+// `list.clone()`, `value.str()`) or a function value held in a field. It is
+// classified from what the walk can derive for it without call provenance.
+fn (mut t Transformer) escape_unresolved_call_scan_need(id NodeId, node Node, flow bool) int {
+	callee := t.first_child_node(node)
+	if !is_selector(callee) { return escape_need_hard }
+	if t.escape_call_has_implicit_reference_arg(node)
+		|| t.escape_call_fixed_array_arg_need('', node) & escape_need_hard != 0 {
+		return escape_need_hard
+	}
+	// A value receiver passed by reference is an address source of the result.
+	if flow {
+		receiver_id := t.first_child(callee)
+		if t.escape_arg_storage(receiver_id) == .frame {
+			receiver_type := types.unalias_type(t.tc.resolve_type(receiver_id))
+			if receiver_type !is types.Pointer && receiver_type !is types.Interface
+				&& t.method_receiver_is_reference(id, receiver_id, callee.value_text()) {
+				return escape_need_hard
+			}
+		}
+	}
+	return escape_need_soft
+}
+
+// escape_call_scan_need classifies one call from its checked signature. `flow`
+// says whether its result can reach a position that the walk reads address
+// sources from. The second result reports a result that cannot carry an address
+// there (no result, scalars only, or independent storage).
 @[direct_array_access]
-fn (mut t Transformer) escape_subtree_may_need_scan(id NodeId) bool {
-	idx := int(id)
-	if idx < 0 || idx >= t.a.nodes.len { return false }
-	node := t.a.nodes[idx]
-	if is_function_node(node.kind) { return false }
-	if t.takes_storage_address(&node) { return true }
+fn (mut t Transformer) escape_call_scan_need(id NodeId, node Node, flow bool) (int, bool) {
 	// Void pointers, mutable interface views, and references to inline fixed-array
 	// storage can outlive a local.
 	// Checked direct calls expose their exact signature here; unresolved function-value
 	// calls stay conservative and use the full escape walk.
-	if is_call(node) {
+	name := t.tc.resolved_call_name(id) or {
+		return t.escape_unresolved_call_scan_need(id, node, flow), false
+	}
+	params := t.tc.fn_param_types[name] or {
+		return t.escape_unresolved_call_scan_need(id, node, flow), false
+	}
+	mut may_return_receiver_address := true
+	mut inert_result := false
+	if result_type := t.tc.fn_ret_types[name] {
+		may_return_receiver_address = !escape_type_is_scalar_value(result_type)
+		inert_result = result_type is types.Void || escape_call_result_is_scalar(result_type)
+	}
+	mut need := 0
+	callee := t.first_child_node(node)
+	if may_return_receiver_address && is_selector(callee) && params.len > 0
+		&& types.unalias_type(params[0]) is types.Pointer {
 		// A method whose receiver is a pointer and whose result is not a scalar
-		// can return the receiver's address. Check both with one signature lookup.
-		if isnil(t.tc) { return true }
-		callee := t.first_child_node(node)
-		name := t.tc.resolved_call_name(id) or { return true }
-		params := t.tc.fn_param_types[name] or { return true }
-		if is_selector(callee) && params.len > 0
-			&& types.unalias_type(params[0]) is types.Pointer {
-			mut may_return_receiver_address := true
-			if result_type := t.tc.fn_ret_types[name] {
-				may_return_receiver_address = !escape_type_is_scalar_value(result_type)
+		// can return the receiver's address.
+		receiver_id := t.first_child(callee)
+		storage := t.escape_arg_storage(receiver_id)
+		if storage == .caller_ref {
+			need |= escape_need_soft
+		} else if storage == .frame {
+			// A receiver that already is a pointer or an interface is passed by
+			// value: it adds no address source (see escape_aggregate_address_sources).
+			if flow && !inert_result {
+				receiver_type := types.unalias_type(t.tc.resolve_type(receiver_id))
+				if receiver_type !is types.Pointer && receiver_type !is types.Interface
+					&& !t.callee_base_is_not_a_runtime_value(receiver_id) {
+					// `mod.f(x)` has no receiver. Builder.str and memdup return
+					// independent storage, and a cloned array keeps only what its
+					// elements hold.
+					is_clone := if _ := t.escape_builtin_array_clone_receiver(id, node) {
+						true
+					} else {
+						false
+					}
+					if t.escape_call_is_allocation_helper(id, node) {
+						inert_result = true
+					} else if !is_clone {
+						return escape_need_hard, inert_result
+					}
+				}
 			}
-			if may_return_receiver_address
-				&& !t.escape_arg_is_frame_independent(t.first_child(callee)) {
-				return true
-			}
+			need |= escape_need_soft
 		}
-		mut has_reference_param := false
-		for param_idx, param in params {
-			if escape_type_is_void_pointer(param) || escape_type_is_interface(param) { return true }
-			if escape_type_is_pointer(fixed_array_reference_param_payload(param)) {
-				has_reference_param = true
-				continue
-			}
-			if param_idx == params.len - 1 && param is types.Array
-				&& t.call_is_variadic_for_node(name, node)
-				&& escape_type_is_pointer(fixed_array_reference_param_payload(param.elem_type)) {
-				has_reference_param = true
-			}
-		}
-		if has_reference_param && t.escape_call_args_contain_fixed_array(node, true) { return true }
 	}
+	mut has_reference_param := false
+	mut has_opaque_param := false
+	for param_idx, param in params {
+		if escape_type_is_void_pointer(param) || escape_type_is_interface(param) {
+			has_opaque_param = true
+			continue
+		}
+		if escape_type_is_pointer(fixed_array_reference_param_payload(param)) {
+			has_reference_param = true
+			continue
+		}
+		if param_idx == params.len - 1 && param is types.Array
+			&& t.call_is_variadic_for_node(name, node)
+			&& escape_type_is_pointer(fixed_array_reference_param_payload(param.elem_type)) {
+			has_reference_param = true
+		}
+	}
+	if has_opaque_param {
+		if t.escape_call_has_implicit_reference_arg(node) { return escape_need_hard, inert_result }
+		need |= escape_need_soft
+	}
+	if has_reference_param {
+		need |= t.escape_call_fixed_array_arg_need(name, node)
+	}
+	return need, inert_result
+}
+
+// escape_subtree_scan_need is the self-host prescreen of the escape walk: it
+// classifies the constructs under `id` that the walk can react to (see the
+// escape_need_* bits) and stops at the first one that requires the walk.
+// `flow` says whether the value of `id` can reach a position that the walk reads
+// address sources from: the right side of a declaration, an assignment or an
+// append, or a `return`, through the nodes that escape_aggregate_address_sources
+// looks through.
+@[direct_array_access]
+fn (mut t Transformer) escape_subtree_scan_need(id NodeId, flow bool) int {
+	idx := int(id)
+	if idx < 0 || idx >= t.a.nodes.len { return 0 }
+	// A childless node takes no address and calls nothing.
+	if t.a.nodes[idx].children_count == 0 { return 0 }
+	node := t.a.nodes[idx]
+	mut need := 0
+	mut child_flow := flow
+	match node.kind {
+		.fn_literal, .lambda_expr, .fn_decl {
+			return 0
+		}
+		.spawn_expr {
+			// A spawned call can keep its arguments beyond this frame.
+			return escape_need_hard
+		}
+		.decl_assign, .assign, .selector_assign, .index_assign, .return_stmt {
+			child_flow = true
+		}
+		.infix {
+			// `a << v` stores `v`, pointer arithmetic keeps its operand's address; any
+			// other operator yields a fresh value.
+			child_flow = node.op == .left_shift || (flow && node.op in [.plus, .minus])
+		}
+		.is_expr, .in_expr {
+			child_flow = false
+		}
+		.postfix {
+			child_flow = flow && node.op == .not
+		}
+		.prefix {
+			if node.op == .amp {
+				need = t.escape_address_of_scan_need(id, node, flow)
+			}
+			// `&expr` is read as the address of its root, and any other prefix
+			// operator yields a fresh value.
+			child_flow = false
+		}
+		.cast_expr, .or_expr {
+			if node.kind == .cast_expr && t.takes_storage_address(&node) { return escape_need_hard }
+			if !isnil(t.tc) && t.scalar_result_unwrap_reach(id, &node) != .none {
+				need = escape_need_reach
+			}
+		}
+		.call {
+			if isnil(t.tc) { return escape_need_hard }
+			mut inert_result := false
+			need, inert_result = t.escape_call_scan_need(id, node, flow)
+			if inert_result {
+				child_flow = false
+			}
+		}
+		else {}
+	}
+	if need & escape_need_hard != 0 { return need }
 	for i in 0 .. node.children_count {
-		if t.escape_subtree_may_need_scan(t.child(node, i)) { return true }
+		need |= t.escape_subtree_scan_need(t.child(node, i), child_flow)
+		if escape_need_requires_scan(need) { return escape_need_hard }
 	}
-	return false
+	if node.kind == .comptime_for && need & escape_need_soft != 0 {
+		// The walk scans a reflected loop through its expansion, whose calls resolve
+		// per method: keep the conservative answer there.
+		return escape_need_hard
+	}
+	return need
 }
 
 @[direct_array_access]
@@ -9933,11 +10209,17 @@ fn (mut t Transformer) collect_mut_capture_sources(id NodeId) {
 // HeapedLocalState records which locals use heap storage and their complete binding metadata.
 struct HeapedLocalState {
 	cloned                bool
-	heaped_amp_locals     map[string]bool
-	pointer_value_lvalues map[string]bool
-	pointer_value_rvalues map[string]bool
+	heaped_amp_locals     []HeapedMark
+	pointer_value_lvalues []HeapedMark
+	pointer_value_rvalues []HeapedMark
 	bindings              []VarTypeBinding
 	var_types_len         int
+}
+
+// HeapedMark is one entry of a heap-storage mark set, kept in the set's order.
+struct HeapedMark {
+	name  string
+	value bool
 }
 
 // save_heaped_local_state records the state before a lexical scope: a block, a loop, an
@@ -9955,9 +10237,9 @@ fn (t &Transformer) save_heaped_local_state() HeapedLocalState {
 	}
 	return HeapedLocalState{
 		cloned:                true
-		heaped_amp_locals:     clone_heaped_marks(t.heaped_amp_locals)
-		pointer_value_lvalues: clone_heaped_marks(t.pointer_value_lvalues)
-		pointer_value_rvalues: clone_heaped_marks(t.pointer_value_rvalues)
+		heaped_amp_locals:     saved_heaped_marks(t.heaped_amp_locals)
+		pointer_value_lvalues: saved_heaped_marks(t.pointer_value_lvalues)
+		pointer_value_rvalues: saved_heaped_marks(t.pointer_value_rvalues)
 		bindings:              t.heaped_local_bindings()
 		var_types_len:         t.var_types.len
 	}
@@ -9977,15 +10259,31 @@ fn (mut t Transformer) trim_var_types_to(new_len int) {
 	t.var_types.trim(new_len)
 }
 
-// clone_heaped_marks copies one mark set for a saved scope state. A set that was
-// cleared keeps its hash storage, so copying it would allocate for nothing; an
-// empty set is represented by a fresh map, which reads and clones the same way.
-@[inline]
-fn clone_heaped_marks(marks map[string]bool) map[string]bool {
+// saved_heaped_marks copies one mark set for a saved scope state. Most scopes
+// leave the marks as they were, so the copy is a list to compare with and to
+// rebuild the set from, not a second hash table. The names are copied: the set
+// owns its keys and frees the key of a deleted mark.
+fn saved_heaped_marks(marks map[string]bool) []HeapedMark {
 	if marks.len == 0 {
-		return map[string]bool{}
+		return []HeapedMark{}
 	}
-	return marks.clone()
+	mut saved := []HeapedMark{cap: marks.len}
+	for name, value in marks {
+		saved << HeapedMark{
+			name:  name.clone()
+			value: value
+		}
+	}
+	return saved
+}
+
+// restored_heaped_marks rebuilds a mark set from its saved entries, in their order.
+fn restored_heaped_marks(saved []HeapedMark) map[string]bool {
+	mut marks := map[string]bool{}
+	for mark in saved {
+		marks[mark.name] = mark.value
+	}
+	return marks
 }
 
 // heaped_local_bindings returns, in declaration order, the bindings of the locals
@@ -10040,15 +10338,22 @@ fn (mut t Transformer) restore_heaped_local_state(state HeapedLocalState) {
 	}
 	// Most scopes leave these marks untouched; only copy a map that changed.
 	if !heaped_marks_equal(t.heaped_amp_locals, state.heaped_amp_locals) {
-		t.heaped_amp_locals = state.heaped_amp_locals.clone()
+		t.heaped_amp_locals = restored_heaped_marks(state.heaped_amp_locals)
 	}
 	if !heaped_marks_equal(t.pointer_value_lvalues, state.pointer_value_lvalues) {
-		t.pointer_value_lvalues = state.pointer_value_lvalues.clone()
+		t.pointer_value_lvalues = restored_heaped_marks(state.pointer_value_lvalues)
 	}
 	if !heaped_marks_equal(t.pointer_value_rvalues, state.pointer_value_rvalues) {
-		t.pointer_value_rvalues = state.pointer_value_rvalues.clone()
+		t.pointer_value_rvalues = restored_heaped_marks(state.pointer_value_rvalues)
 	}
 	for binding in state.bindings {
+		// A scope that left the binding as it was has nothing to restore, and the
+		// types resolved under it stay valid.
+		current := t.var_type_index(binding.name)
+		if current >= 0 && t.var_type_indices.len == t.var_types.len
+			&& t.var_types[current] == binding {
+			continue
+		}
 		// Recreate a removed binding through the setter so indices and caches stay valid,
 		// then retain the complete incoming metadata, including its semantic heap type.
 		t.set_var_type_binding(binding.name, binding.typ, binding.raw_typ, binding.is_implicit_err)
@@ -10058,11 +10363,12 @@ fn (mut t Transformer) restore_heaped_local_state(state HeapedLocalState) {
 	}
 }
 
-fn heaped_marks_equal(a map[string]bool, b map[string]bool) bool {
-	if a.len != b.len { return false }
-	for name, value in a {
-		other := b[name] or { return false }
-		if other != value { return false }
+// heaped_marks_equal reports whether the mark set `marks` holds exactly the saved entries.
+fn heaped_marks_equal(marks map[string]bool, saved []HeapedMark) bool {
+	if marks.len != saved.len { return false }
+	for mark in saved {
+		value := marks[mark.name] or { return false }
+		if value != mark.value { return false }
 	}
 	return true
 }
@@ -10093,21 +10399,47 @@ fn (mut t Transformer) transform_scope_stmts(ids []NodeId) []NodeId {
 }
 
 fn (mut t Transformer) reset_escaping_amp_state() {
-	t.escaping_amp_ptrs.clear()
-	t.escaping_amp_sources.clear()
-	t.escape_decl_depths.clear()
+	// Clearing a map zeroes its whole table, which has grown to the largest function
+	// this transformer has lowered; most of these sets are empty for most functions.
+	if t.escaping_amp_ptrs.len > 0 {
+		t.escaping_amp_ptrs.clear()
+	}
+	if t.escaping_amp_sources.len > 0 {
+		t.escaping_amp_sources.clear()
+	}
+	if t.escape_decl_depths.len > 0 {
+		t.escape_decl_depths.clear()
+	}
 	t.escape_scope_depth = 0
-	t.escaping_fixed_array_view_sources.clear()
-	t.outer_scope_stored_sources.clear()
-	t.heaped_amp_locals.clear()
-	t.escaping_interface_box_locals.clear()
-	t.mut_fixed_array_capture_sources.clear()
+	if t.escaping_fixed_array_view_sources.len > 0 {
+		t.escaping_fixed_array_view_sources.clear()
+	}
+	if t.outer_scope_stored_sources.len > 0 {
+		t.outer_scope_stored_sources.clear()
+	}
+	if t.heaped_amp_locals.len > 0 {
+		t.heaped_amp_locals.clear()
+	}
+	if t.escaping_interface_box_locals.len > 0 {
+		t.escaping_interface_box_locals.clear()
+	}
+	if t.mut_fixed_array_capture_sources.len > 0 {
+		t.mut_fixed_array_capture_sources.clear()
+	}
 	// Cleared per function: heaped locals add their names below (in heap_escaping_source_decl);
 	// for-loop element vars set and restore their own entries within the loop body.
-	t.pointer_value_lvalues.clear()
-	t.pointer_value_rvalues.clear()
-	t.fixed_array_value_rvalues.clear()
-	t.addr_lvalue_pointer_locals.clear()
+	if t.pointer_value_lvalues.len > 0 {
+		t.pointer_value_lvalues.clear()
+	}
+	if t.pointer_value_rvalues.len > 0 {
+		t.pointer_value_rvalues.clear()
+	}
+	if t.fixed_array_value_rvalues.len > 0 {
+		t.fixed_array_value_rvalues.clear()
+	}
+	if t.addr_lvalue_pointer_locals.len > 0 {
+		t.addr_lvalue_pointer_locals.clear()
+	}
 }
 
 fn (mut t Transformer) mark_local_closure_cleanup_decls(body_ids []NodeId) {
@@ -10115,10 +10447,18 @@ fn (mut t Transformer) mark_local_closure_cleanup_decls(body_ids []NodeId) {
 }
 
 fn (mut t Transformer) mark_local_closure_cleanup_decls_with_proof(body_ids []NodeId, has_ordinary_escape_proof bool) {
-	t.local_closure_cleanup_decls.clear()
-	t.local_closure_cleanup_values.clear()
-	t.local_closure_cleanup_assigns.clear()
-	t.local_closure_field_cleanups.clear()
+	if t.local_closure_cleanup_decls.len > 0 {
+		t.local_closure_cleanup_decls.clear()
+	}
+	if t.local_closure_cleanup_values.len > 0 {
+		t.local_closure_cleanup_values.clear()
+	}
+	if t.local_closure_cleanup_assigns.len > 0 {
+		t.local_closure_cleanup_assigns.clear()
+	}
+	if t.local_closure_field_cleanups.len > 0 {
+		t.local_closure_field_cleanups.clear()
+	}
 	// The compiler build excludes the optional backend sources that contain
 	// capturing literals, and its remaining function literal is non-capturing.
 	// Avoid the whole-body escape analysis for every compiler function.
@@ -12264,7 +12604,7 @@ fn (mut t Transformer) mark_fixed_array_reference_argument_escapes(call_id NodeI
 	// fixed array; check that before resolving the callee signature.
 	callee := t.first_child_node(call)
 	recv_may_mark := is_selector(callee)
-		&& t.escape_arg_may_mark_fixed_array_view(t.first_child(callee), local_stack_names, amp_ptrs, ptr_aliases)
+		&& t.escape_arg_may_mark_fixed_array_view(t.first_child(callee), local_stack_names, amp_ptrs, amp_sources, ptr_aliases)
 	mut arg_mask := u64(0)
 	for i in 1 .. call.children_count {
 		if i > 63 {
@@ -12272,7 +12612,7 @@ fn (mut t Transformer) mark_fixed_array_reference_argument_escapes(call_id NodeI
 			arg_mask = max_u64
 			break
 		}
-		if t.escape_arg_may_mark_fixed_array_view(t.child(call, i), local_stack_names, amp_ptrs, ptr_aliases) {
+		if t.escape_arg_may_mark_fixed_array_view(t.child(call, i), local_stack_names, amp_ptrs, amp_sources, ptr_aliases) {
 			arg_mask |= u64(1) << u64(i)
 		}
 	}
@@ -13433,10 +13773,16 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	t.cur_fn_variadic_param = ''
 	t.clear_node_type_memo()
 	t.smartcast_stack.clear()
-	t.invalidated_smartcasts.clear()
+	if t.invalidated_smartcasts.len > 0 {
+		t.invalidated_smartcasts.clear()
+	}
 	t.smartcast_event_id = 0
-	t.smartcast_invalidation_event_ids.clear()
-	t.smartcast_reestablishment_event_ids.clear()
+	if t.smartcast_invalidation_event_ids.len > 0 {
+		t.smartcast_invalidation_event_ids.clear()
+	}
+	if t.smartcast_reestablishment_event_ids.len > 0 {
+		t.smartcast_reestablishment_event_ids.clear()
+	}
 	// Collect param types
 	mut param_idx := 0
 	mut source_mut_params := []string{}
@@ -31037,22 +31383,25 @@ fn (t &Transformer) multi_match_smartcast_decl_type(node Node) ?u32 {
 fn (t &Transformer) sum_constructor_call_type(node Node) u32 {
 	if !is_call(node) { return 0 }
 	callee := t.first_child_node(node)
-	mut name := ''
-	if callee.kind == .ident {
-		name = callee.value_text()
-	} else if is_selector(callee) {
-		base := t.first_child_node(callee)
-		if base.kind == .ident && base.value_text().len > 0 {
-			name = '${base.value_text()}.${callee.value_text()}'
-		}
-	}
-	if name == '' { return 0 }
-	if callee.kind == .ident && callee.value_text().contains(']')
-		&& !trimmed_transform_text(callee.value_text()).ends_with(']') {
-		return 0
-	}
-	short_name := short_name_view(name)
+	callee_is_ident := callee.kind == .ident
+	if !callee_is_ident && !is_selector(callee) { return 0 }
+	// A constructor is spelled with the capitalized name of its sum type, which is
+	// the last part of the callee. Test it before spelling the qualified name.
+	callee_text := callee.value_text()
+	short_name := short_name_view(callee_text)
 	if short_name.len == 0 || short_name[0] < `A` || short_name[0] > `Z` { return 0 }
+	mut name := callee_text
+	if callee_is_ident {
+		if callee_text.contains(']') && !trimmed_transform_text(callee_text).ends_with(']') {
+			return 0
+		}
+	} else {
+		base := t.first_child_node(callee)
+		if base.kind != .ident { return 0 }
+		base_text := base.value_text()
+		if base_text.len == 0 { return 0 }
+		name = '${base_text}.${callee_text}'
+	}
 	if node.call_type_args().len > 0 {
 		mut parts := [source_type_id(name)]
 		parts << node.call_type_args()

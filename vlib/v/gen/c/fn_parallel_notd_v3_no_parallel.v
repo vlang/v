@@ -24,11 +24,13 @@ const min_flat_cgen_parallel_items = 128
 // 16 batches keep most of that warmth while still bounding the scratch.
 const scoped_cgen_worker_batches = 16
 const min_scoped_cgen_batch_cost = 16_384
-// Each dynamic chunk starts a worker batch with cold caches as well. Sixteen
-// chunks per job still let fast cores take over the work of slow or descheduled
-// ones; thirty-two retired 2% more instructions in the stage for the same
-// balance, eight keep 14 MB more scratch alive at the peak.
-const flat_cgen_chunks_per_job = 16
+// Each dynamic chunk starts a worker batch with cold caches as well, and the
+// first derivations after a cold start are a measurable part of the stage.
+// Against sixteen chunks per job, eight retire 0.23 G fewer instructions in a
+// self compile, four 0.35 G and two 0.47 G. Four still give fast cores chunks
+// to take over from slow or descheduled ones and leave the peak footprint
+// unchanged; three keep 12 MB and two 37 MB more scratch alive at the peak.
+const flat_cgen_chunks_per_job = 4
 
 // parallel_codegen_available keeps preparation and dispatch in the same mode
 // when the compilation's pool has no workers. Standalone generators retain
@@ -1263,6 +1265,20 @@ struct ParamTypeIndexArgs {
 mut:
 	scope                voidptr
 	param_types_by_short map[string][]types.Type
+}
+
+// parent_index_thread completes the tree's parent index (flat.FlatAst.parent)
+// before the body workers start. The first type query about the module name of
+// a `mod.name` selector needs it; left to that query, one body worker indexes
+// the whole tree under the tree's spin lock while every other worker that makes
+// such a query burns instructions waiting for it. Cgen appends no nodes, so the
+// index stays complete for the rest of the stage. It lives in storage of its
+// own (flat.parent_storage), not in this thread's arena, and only this thread
+// and later lookups, which take the same lock, write it.
+fn parent_index_thread(arg voidptr) voidptr {
+	a := unsafe { &flat.FlatAst(arg) }
+	_ = a.parent(flat.NodeId(0))
+	return unsafe { nil }
 }
 
 fn param_type_index_thread(arg voidptr) voidptr {
@@ -3528,6 +3544,31 @@ mut:
 	found   [4096]bool
 }
 
+// flat_cgen_cost_kinds holds, for every node kind, flat_cgen_node_cost in the low
+// four bits and flat_cgen_cost_kind_prelude when the prelude planning of
+// exact_flat_fn_gen_item_cost_and_prep tests that kind (label, lock, defer,
+// nested function, call). One table read replaces the cost switch, and a node
+// of any other kind skips that chain of tests.
+const flat_cgen_cost_kind_cost_mask = u8(15)
+const flat_cgen_cost_kind_prelude = u8(16)
+
+const flat_cgen_cost_kinds = flat_cgen_cost_kind_table()
+
+fn flat_cgen_cost_kind_table() [256]u8 {
+	mut table := [256]u8{}
+	for i in 0 .. 256 {
+		// Every byte value gets an entry, so the table is read without a range
+		// check; values past the last kind never occur in a node.
+		kind := unsafe { flat.NodeKind(u8(i)) }
+		mut entry := u8(flat_cgen_node_cost(kind))
+		if kind in [.label_stmt, .lock_expr, .defer_stmt, .fn_decl, .c_fn_decl, .fn_literal, .call] {
+			entry |= flat_cgen_cost_kind_prelude
+		}
+		table[i] = entry
+	}
+	return table
+}
+
 // exact_flat_fn_gen_item_cost_and_prep is exact_flat_fn_gen_item_cost plus the
 // candidate collection of the former serial fused prep walk: distinct type
 // texts and distinct cached expression types, in encounter order. All FlatGen
@@ -3546,6 +3587,13 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 	} else {
 		tc.expr_type_set.len
 	}
+	// Nothing writes the sparse table during cgen. While it is empty, a node
+	// outside the checked range has a type only if it is a call, so the lookup
+	// below is skipped for every other such node (most nodes of a transformed body).
+	sparse_has_values := tc.sparse_expr_type_values.len != 0
+	check_sparse := tc.parallel_check_sparse
+	check_lo := tc.check_range_lo
+	check_hi := tc.check_range_hi
 	// `stack` is a reusable buffer: `top` is the live depth, entries below the
 	// array length are overwritten in place and only a deeper tree appends, so no
 	// per-node push/pop bookkeeping runs. The visiting order is unchanged.
@@ -3564,11 +3612,17 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 			continue
 		}
 		node := unsafe { &a.nodes[idx] }
-		cost += flat_cgen_node_cost(node.kind)
+		kind_entry := flat_cgen_cost_kinds[u8(node.kind)]
+		cost += int(kind_entry & flat_cgen_cost_kind_cost_mask)
 		// The stack holds pending siblings. After a nested function or function
 		// defer, ignore calls and defers until those siblings resume. Labels
 		// need the complete lock stack, even inside suppressed subtrees.
-		if node.kind in [.label_stmt, .lock_expr] {
+		if kind_entry & flat_cgen_cost_kind_prelude == 0 {
+			// No kind tested below: the node can only end a suppressed subtree.
+			if top < suppressed_depth {
+				suppressed_depth = -1
+			}
+		} else if node.kind in [.label_stmt, .lock_expr] {
 			full_scan = true
 		} else if top < suppressed_depth || suppressed_depth < 0 {
 			suppressed_depth = -1
@@ -3582,13 +3636,16 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 			}
 		}
 		// Keep address-taken C names when transform represents them as qualified idents.
-		if node.kind == .ident && node.value.starts_with('C.') {
-			raw_cfn := naming.c_name(node.value)
-			c_extern_refs[node.value] = true
-			c_extern_refs[raw_cfn] = true
-			c_extern_refs[g.c_extern_export_name(raw_cfn)] = true
-		}
-		if node.kind == .selector && node.children_count > 0 && node.value.len > 0 {
+		// The `C.` prefix is tested in place: the length is checked first, so both
+		// bytes are inside the name.
+		if node.kind == .ident {
+			if node.value.len >= 2 && unsafe { node.value.str[0] == `C` && node.value.str[1] == `.` } {
+				raw_cfn := naming.c_name(node.value)
+				c_extern_refs[node.value] = true
+				c_extern_refs[raw_cfn] = true
+				c_extern_refs[g.c_extern_export_name(raw_cfn)] = true
+			}
+		} else if node.kind == .selector && node.children_count > 0 && node.value.len > 0 {
 			base_id := a.children[node.children_start]
 			if int(base_id) >= 0 {
 				base := unsafe { &a.nodes[int(base_id)] }
@@ -3619,7 +3676,7 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 		}
 		// Most nodes have no cached type or share a canonical leaf. Keep those
 		// paths out of the optional return and name lookup for resolved calls.
-		sparse := tc.parallel_check_sparse && (idx < tc.check_range_lo || idx > tc.check_range_hi)
+		sparse := check_sparse && (idx < check_lo || idx > check_hi)
 		if !sparse && idx < dense_end && tc.expr_type_set[idx] {
 			typ := tc.expr_type_values[idx]
 			slot := int((u64(voidptr(typ)) >> 4) & 4095)
@@ -3630,7 +3687,7 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 					cands << FlatCgenPrepCandidate{ is_expr: true, typ: *typ, item_idx: item_idx }
 				}
 			}
-		} else if sparse || node.kind == .call {
+		} else if node.kind == .call || (sparse && sparse_has_values) {
 			if typ := g.parallel_call_or_sparse_type(id, node, sparse, mut resolved_call_cache) {
 				if type_may_hold_fn_type(typ) && type_seen.insert(typ) {
 					cands << FlatCgenPrepCandidate{ is_expr: true, typ: typ, item_idx: item_idx }
@@ -4318,6 +4375,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		local_name_exceptions:              g.local_name_exceptions
 		c_typedef_shadow_names:             g.c_typedef_shadow_names
 		c_typedef_shadow_names_ready:       g.c_typedef_shadow_names_ready
+		c_typedef_shadow_names_plain:       g.c_typedef_shadow_names_plain
 		c_typedef_shadow_len_bits:          g.c_typedef_shadow_len_bits
 		generic_app_cache:                  &GenericAppCache{
 			base: if !isnil(g.generic_app_cache.base) {
@@ -4882,6 +4940,7 @@ fn (mut g FlatGen) run_pre_dispatch_parallel(no_parallel bool) bool {
 			tc: g.tc
 		}
 		field_index_thread := spawn param_type_index_thread(voidptr(field_index_args))
+		parent_index := spawn parent_index_thread(voidptr(g.a))
 		// The fixed-array return wrapper scans only read the collected declaration
 		// tables; run them beside the other lanes from the start.
 		overlap_wrappers := os.getenv('V3_NO_PAR_FIXED_RET') == ''
@@ -4922,6 +4981,7 @@ fn (mut g FlatGen) run_pre_dispatch_parallel(no_parallel bool) bool {
 		_ = optional_thread.wait()
 		_ = call_optional_thread.wait()
 		_ = field_index_thread.wait()
+		_ = parent_index.wait()
 		g.param_types_by_short = field_index_args.param_types_by_short.move()
 		if field_index_args.scope != unsafe { nil } {
 			g.parallel_worker_scopes << field_index_args.scope

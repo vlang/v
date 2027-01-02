@@ -9829,10 +9829,11 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 }
 
 fn (g &FlatGen) decl_shared_alias_pointer_type(node flat.Node, lhs flat.Node, rhs flat.Node) ?types.Type {
-	for typ_text in [lhs.typ, node.typ] {
-		if shared_alias_ptr := g.shared_alias_pointer_type_from_text(typ_text) {
-			return shared_alias_ptr
-		}
+	if shared_alias_ptr := g.shared_alias_pointer_type_from_text(lhs.typ) {
+		return shared_alias_ptr
+	}
+	if shared_alias_ptr := g.shared_alias_pointer_type_from_text(node.typ) {
+		return shared_alias_ptr
 	}
 	if rhs.kind in [.cast_expr, .as_expr] && rhs.source_value_id() != 0 {
 		if shared_alias_ptr := g.shared_alias_pointer_type_from_text(rhs.source_value_id()) {
@@ -10009,7 +10010,7 @@ fn (mut g FlatGen) track_local_fn_value_decl(lhs flat.Node, owner types.ScopeBin
 	if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
 		return
 	}
-	if c_name := g.runtime_closure_lifted_c_name(rhs) {
+	if c_name := g.runtime_closure_lifted_c_name_in(&rhs) {
 		g.declare_local_fn_value_c_name(owner, c_name)
 	} else {
 		g.declare_local_fn_value_c_name(owner, '')
@@ -10017,11 +10018,19 @@ fn (mut g FlatGen) track_local_fn_value_decl(lhs flat.Node, owner types.ScopeBin
 }
 
 fn (g &FlatGen) runtime_closure_lifted_c_name(node flat.Node) ?string {
-	if node.kind == .ident && node.value.contains('__anon_fn_') {
-		return g.cname(node.value)
+	return g.runtime_closure_lifted_c_name_in(&node)
+}
+
+// runtime_closure_lifted_c_name_in walks the tree in place: every declaration
+// asks this about its whole initializer.
+fn (g &FlatGen) runtime_closure_lifted_c_name_in(node &flat.Node) ?string {
+	if node.kind == .ident {
+		if node.value.len >= 10 && node.value.contains('__anon_fn_') {
+			return g.cname(node.value)
+		}
 	}
 	for i in 0 .. node.children_count {
-		if c_name := g.runtime_closure_lifted_c_name(g.a.node(g.a.child(&node, i))) {
+		if c_name := g.runtime_closure_lifted_c_name_in(g.a.node(g.a.child(node, i))) {
 			return c_name
 		}
 	}

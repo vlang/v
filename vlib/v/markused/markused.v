@@ -3687,11 +3687,12 @@ pub fn is_trivial_literal_output_program(a &flat.FlatAst, diagnostic_files map[s
 
 // enqueue_main_module_roots supports enqueue main module roots handling for markused.
 fn enqueue_main_module_roots(fn_decls map[string]FnDeclInfo, mut used map[string]bool, mut queue []string) {
-	for name, info in fn_decls {
-		if info.module != 'main' || name != 'main' {
-			continue
+	// Only the key `main` can name the entry point: read it instead of
+	// visiting (and copying the name of) every declaration.
+	if info := fn_decls['main'] {
+		if info.module == 'main' {
+			enqueue('main', mut used, mut queue)
 		}
-		enqueue(name, mut used, mut queue)
 	}
 }
 
@@ -3959,7 +3960,24 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 			}
 		}
 	}
+	// The symbol of a call that resolved to `os.join_path`; 0 when the program
+	// never spells that name, and no resolved call has the symbol 0.
+	join_path_sym := flat.source_type_existing_id('os.join_path') or { u32(0) }
+	// A scan of the whole program asks for the iterator of the same few container
+	// types over and over. The answer depends on the type and on checker state
+	// that this loop does not change: keep it by the type's interned identity.
+	memo_iterators := node_ids.len == 0
+	mut iterator_names := map[u32]string{}
 	node_count := if node_ids.len > 0 { node_ids.len } else { a.nodes.len }
+	// The selective checks are set before a scan and stay as they are during it.
+	selects := scan.select_array_methods || scan.select_source_utilities
+		|| scan.select_closure_runtime || scan.select_map_runtime
+	// The first bytes of string_method_runtime_helpers: the callee of most method
+	// calls starts with another one and is not compared with that list.
+	mut string_method_initials := [256]bool{}
+	for name in string_method_runtime_helpers {
+		string_method_initials[name[0]] = true
+	}
 	for scan_idx in 0 .. node_count {
 		node_idx := if node_ids.len > 0 { node_ids[scan_idx] } else { scan_idx }
 		node := &a.nodes[node_idx]
@@ -3974,97 +3992,100 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 				.struct_decl, .interface_decl, .type_decl, .enum_decl] {
 			continue
 		}
-		if scan.select_array_methods && node.kind == .selector
-			&& node.value in ['insert', 'insert_many', 'prepend', 'reverse', 'pop_left', 'delete',
-				'delete_last'] {
-			// Cgen intrinsic methods and method values need these bodies even when
-			// call collection has no ordinary callee. Unknown receivers stay conservative.
-			enqueue('array.${node.value}', mut used, mut queue)
-			if node.value in ['insert', 'prepend'] {
-				// Inserting an array or fixed array lowers to this helper after markused.
-				enqueue('array.insert_many', mut used, mut queue)
-			}
-		}
-		if scan.select_source_utilities && node.kind == .selector {
-			match node.value {
-				'all_before', 'all_before_last', 'all_after', 'all_after_last', 'is_capital',
-				'to_lower_ascii' {
-					enqueue('string.${node.value}', mut used, mut queue)
+		if selects {
+			if scan.select_array_methods && node.kind == .selector
+				&& node.value in ['insert', 'insert_many', 'prepend', 'reverse', 'pop_left', 'delete',
+					'delete_last'] {
+				// Cgen intrinsic methods and method values need these bodies even when
+				// call collection has no ordinary callee. Unknown receivers stay conservative.
+				enqueue('array.${node.value}', mut used, mut queue)
+				if node.value in ['insert', 'prepend'] {
+					// Inserting an array or fixed array lowers to this helper after markused.
+					enqueue('array.insert_many', mut used, mut queue)
 				}
-				else {}
 			}
-			if node.value in ['is_letter', 'is_capital'] {
-				enqueue('u8.${node.value}', mut used, mut queue)
+			if scan.select_source_utilities && node.kind == .selector {
+				match node.value {
+					'all_before', 'all_before_last', 'all_after', 'all_after_last', 'is_capital',
+					'to_lower_ascii' {
+						enqueue('string.${node.value}', mut used, mut queue)
+					}
+					else {}
+				}
+				if node.value in ['is_letter', 'is_capital'] {
+					enqueue('u8.${node.value}', mut used, mut queue)
+				}
+				if node.value == 'string' {
+					enqueue('[]rune.string', mut used, mut queue)
+				}
+				if node.value == 'bytestr' {
+					enqueue('Array_u8__bytestr', mut used, mut queue)
+				}
+				if node.value == 'hex' {
+					enqueue('Array_u8__hex', mut used, mut queue)
+				}
+				if node.value == 'to_lower' {
+					enqueue('rune.to_lower', mut used, mut queue)
+				}
 			}
-			if node.value == 'string' {
-				enqueue('[]rune.string', mut used, mut queue)
-			}
-			if node.value == 'bytestr' {
-				enqueue('Array_u8__bytestr', mut used, mut queue)
-			}
-			if node.value == 'hex' {
-				enqueue('Array_u8__hex', mut used, mut queue)
-			}
-			if node.value == 'to_lower' {
-				enqueue('rune.to_lower', mut used, mut queue)
-			}
-		}
-		if scan.select_closure_runtime && !scan.closure_runtime_enqueued {
-			mut needs_closure := node.kind in [.fn_literal, .lambda_expr]
-			if node.kind == .selector && node.children_count > 0
-				&& (node_idx >= scan.direct_call_callees.len || !scan.direct_call_callees[node_idx])
-				&& (node_idx >= scan.assignment_targets.len || !scan.assignment_targets[node_idx]) {
-				base := a.child_node(node, 0)
-				if !(base.kind == .ident && (base.value in ['C', 'JS'] || base.value in imports)) {
-					needs_closure = tc.expr_is_method_value(flat.NodeId(node_idx))
-						|| base.kind in [.string_literal, .int_literal, .float_literal, .char_literal]
-					if !needs_closure {
-						// Enum namespaces have no receiver value. Their checked selector
-						// type distinguishes them from unresolved generic method values.
-						selector_type := tc.expr_type(flat.NodeId(node_idx)) or {
-							types.Type(types.Unknown{})
+			if scan.select_closure_runtime && !scan.closure_runtime_enqueued {
+				mut needs_closure := node.kind in [.fn_literal, .lambda_expr]
+				if node.kind == .selector && node.children_count > 0
+					&& (node_idx >= scan.direct_call_callees.len || !scan.direct_call_callees[node_idx])
+					&& (node_idx >= scan.assignment_targets.len || !scan.assignment_targets[node_idx]) {
+					base := a.child_node(node, 0)
+					if !(base.kind == .ident && (base.value in ['C', 'JS'] || base.value in imports)) {
+						needs_closure = tc.expr_is_method_value(flat.NodeId(node_idx))
+							|| base.kind in [.string_literal, .int_literal, .float_literal,
+								.char_literal]
+						if !needs_closure {
+							// Enum namespaces have no receiver value. Their checked selector
+							// type distinguishes them from unresolved generic method values.
+							selector_type := tc.expr_type(flat.NodeId(node_idx)) or {
+								types.Type(types.Unknown{})
+							}
+							needs_closure = types.unalias_type(selector_type) !is types.Enum
+								&& tc.resolve_type(a.child(node, 0)) is types.Unknown
 						}
-						needs_closure = types.unalias_type(selector_type) !is types.Enum
-							&& tc.resolve_type(a.child(node, 0)) is types.Unknown
+					}
+				}
+				if needs_closure {
+					scan.closure_runtime_enqueued = true
+					for helper in ['closure.closure_init', 'closure.closure_create_with_data',
+						'closure.closure_create_in_pool', 'closure.closure_try_destroy'] {
+						enqueue(tc.closure_runtime_name(helper), mut used, mut queue)
 					}
 				}
 			}
-			if needs_closure {
-				scan.closure_runtime_enqueued = true
-				for helper in ['closure.closure_init', 'closure.closure_create_with_data',
-					'closure.closure_create_in_pool', 'closure.closure_try_destroy'] {
-					enqueue(tc.closure_runtime_name(helper), mut used, mut queue)
+			if scan.select_map_runtime && !scan.map_runtime_enqueued && !scan.needs_map_runtime
+				&& node.kind == .global_decl {
+				// Global struct defaults are emitted even when main never reads them.
+				for i in 0 .. node.children_count {
+					field := a.child_node(node, i)
+					global_name := if cur_module in ['', 'main', 'builtin'] || field.value.contains('.') {
+						field.value
+					} else {
+						'${cur_module}.${field.value}'
+					}
+					global_type := if field.value.starts_with('C.') {
+						tc.c_globals[field.value] or { *tc.parse_type(field.typ) }
+					} else {
+						tc.file_scope.lookup_id(flat.source_type_id(global_name)) or { *tc.parse_type(field.typ) }
+					}
+					if scan.type_needs_map_runtime(global_type, tc) {
+						scan.needs_map_runtime = true
+						break
+					}
 				}
 			}
-		}
-		if scan.select_map_runtime && !scan.map_runtime_enqueued && !scan.needs_map_runtime
-			&& node.kind == .global_decl {
-			// Global struct defaults are emitted even when main never reads them.
-			for i in 0 .. node.children_count {
-				field := a.child_node(node, i)
-				global_name := if cur_module in ['', 'main', 'builtin'] || field.value.contains('.') {
-					field.value
-				} else {
-					'${cur_module}.${field.value}'
+			if scan.select_map_runtime && !scan.map_runtime_enqueued && !scan.needs_map_runtime
+				&& node.kind in [.ident, .selector, .call, .struct_init, .array_init, .cast_expr,
+					.as_expr, .prefix, .index] {
+				if typ := tc.expr_type(flat.NodeId(node_idx)) {
+					scan.needs_map_runtime = scan.type_needs_map_runtime(typ, tc)
+				} else if node.kind in [.struct_init, .array_init, .cast_expr, .as_expr] {
+					scan.needs_map_runtime = scan.type_needs_map_runtime(tc.resolve_type(flat.NodeId(node_idx)), tc)
 				}
-				global_type := if field.value.starts_with('C.') {
-					tc.c_globals[field.value] or { *tc.parse_type(field.typ) }
-				} else {
-					tc.file_scope.lookup_id(flat.source_type_id(global_name)) or { *tc.parse_type(field.typ) }
-				}
-				if scan.type_needs_map_runtime(global_type, tc) {
-					scan.needs_map_runtime = true
-					break
-				}
-			}
-		}
-		if scan.select_map_runtime && !scan.map_runtime_enqueued && !scan.needs_map_runtime
-			&& node.kind in [.ident, .selector, .call, .struct_init, .array_init, .cast_expr, .as_expr,
-				.prefix, .index] {
-			if typ := tc.expr_type(flat.NodeId(node_idx)) {
-				scan.needs_map_runtime = scan.type_needs_map_runtime(typ, tc)
-			} else if node.kind in [.struct_init, .array_init, .cast_expr, .as_expr] {
-				scan.needs_map_runtime = scan.type_needs_map_runtime(tc.resolve_type(flat.NodeId(node_idx)), tc)
 			}
 		}
 		if node.typ != 0 {
@@ -4126,7 +4147,10 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 			.call {
 				if node.children_count > 0 {
 					fn_node := a.child_node(node, 0)
-					if fn_node.kind == .selector && fn_node.value == 'str'
+					// The names compared below start with a few letters: the first byte
+					// of a callee settles most of these comparisons.
+					callee_initial := if fn_node.value.len > 0 { fn_node.value[0] } else { u8(0) }
+					if fn_node.kind == .selector && callee_initial == `s` && fn_node.value == 'str'
 						&& fn_node.children_count > 0 {
 						base_id := a.child(fn_node, 0)
 						if !scan.needs_channel_str_helpers
@@ -4135,24 +4159,37 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 						}
 						scan.enqueue_stringification(base_id, cur_module, tc, mut used, mut queue)
 					}
-					if fn_node.kind == .ident
+					if fn_node.kind == .ident && callee_initial == `e`
 						&& (fn_node.value == 'error' || fn_node.value == 'error_with_code') {
 						scan.needs_optional_helpers = true
 					}
-					if fn_node.kind == .ident && fn_node.value == 'flag_default_value' {
+					if fn_node.kind == .ident && callee_initial == `f`
+						&& fn_node.value == 'flag_default_value' {
 						enqueue('escape_default_string', mut used, mut queue)
 					}
-					if fn_node.kind == .selector && fn_node.value in string_method_runtime_helpers {
+					if fn_node.kind == .selector && string_method_initials[callee_initial]
+						&& fn_node.value in string_method_runtime_helpers {
 						enqueue('string.${fn_node.value}', mut used, mut queue)
 					}
-					if markused_call_lowers_to_join_path_single(a, fn_node, imports, tc.resolved_call_name(flat.NodeId(node_idx)) or { '' }) {
+					// A resolved call lowers when its callee is `os.join_path`: compare
+					// the symbol, not its text, for the many calls of a program.
+					resolved_sym := u32(tc.resolved_call_sym(flat.NodeId(node_idx)) or {
+						types.SymbolId(0)
+					})
+					lowers_to_join_path_single := if resolved_sym != 0 {
+						resolved_sym == join_path_sym
+					} else {
+						markused_call_lowers_to_join_path_single(a, fn_node, imports, '')
+					}
+					if lowers_to_join_path_single {
 						enqueue('join_path_single', mut used, mut queue)
 						enqueue('os.join_path_single', mut used, mut queue)
 					}
-					if fn_node.kind == .selector && fn_node.value == 'runes_iterator' {
+					if fn_node.kind == .selector && callee_initial == `r`
+						&& fn_node.value == 'runes_iterator' {
 						enqueue('RunesIterator.next', mut used, mut queue)
 					}
-					if fn_node.kind == .ident
+					if fn_node.kind == .ident && (callee_initial == `p` || callee_initial == `e`)
 						&& fn_node.value in ['print', 'println', 'eprint', 'eprintln']
 						&& node.children_count >= 2 {
 						if !scan.needs_channel_str_helpers
@@ -4286,9 +4323,30 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 					if types.unwrap_pointer(container_type) is types.Map {
 						scan.needs_map_iteration_snapshot = true
 					}
-					if info := tc.iterator_for_in_next_call_info(container_type) {
-						enqueue(info.name, mut used, mut queue)
-						scan.needs_optional_helpers = true
+					mut iterator_type_id := u32(0)
+					mut iterator_known := false
+					if memo_iterators {
+						if type_id := tc.semantic_type_id(container_type) {
+							iterator_type_id = u32(type_id) + 1
+							if name := iterator_names[iterator_type_id] {
+								iterator_known = true
+								if name.len > 0 {
+									enqueue(name, mut used, mut queue)
+									scan.needs_optional_helpers = true
+								}
+							}
+						}
+					}
+					if !iterator_known {
+						if info := tc.iterator_for_in_next_call_info(container_type) {
+							enqueue(info.name, mut used, mut queue)
+							scan.needs_optional_helpers = true
+							if iterator_type_id != 0 && info.name.len > 0 {
+								iterator_names[iterator_type_id] = info.name
+							}
+						} else if iterator_type_id != 0 {
+							iterator_names[iterator_type_id] = ''
+						}
 					}
 				}
 			}
@@ -5939,6 +5997,7 @@ fn enqueue_function_value_selectors(a &flat.FlatAst, collector CallCollector, fn
 	}
 }
 
+@[direct_array_access]
 fn enqueue_function_value_selectors_with_entry_main(a &flat.FlatAst, collector CallCollector, fn_decls map[string]FnDeclInfo, mut used map[string]bool, mut queue []string) {
 	// The parser's index lists the file nodes it made, the only ones with
 	// children. It replaces the scan of every node up to the last of them when
@@ -5952,6 +6011,11 @@ fn enqueue_function_value_selectors_with_entry_main(a &flat.FlatAst, collector C
 		scan_start = int(a.file_node_ids.last()) + 1
 	}
 	for file_idx in scan_start .. a.nodes.len {
+		// Only file nodes matter. Test the kind here: the call copies the
+		// collector, and this loop can visit every node of the program.
+		if a.nodes[file_idx].kind != .file {
+			continue
+		}
 		enqueue_function_value_selectors_in_file(a, collector, fn_decls, file_idx, mut used, mut
 			queue)
 	}
@@ -5977,7 +6041,8 @@ fn enqueue_function_value_selectors_in_file(a &flat.FlatAst, collector CallColle
 			&& markused_is_top_level_stmt(child) {
 			continue
 		}
-		enqueue_function_value_selectors_in_node(a, collector, fn_decls, child_id, mut used, mut queue)
+		enqueue_function_value_selectors_in_node(a, &collector, fn_decls, child_id, mut used, mut
+			queue)
 	}
 }
 
@@ -5998,7 +6063,9 @@ fn markused_file_index_is_ascending(a &flat.FlatAst) bool {
 	return true
 }
 
-fn enqueue_function_value_selectors_in_node(a &flat.FlatAst, collector CallCollector, fn_decls map[string]FnDeclInfo, id flat.NodeId, mut used map[string]bool, mut queue []string) {
+// The walk visits every node of the declarations outside function bodies: it takes
+// the collector by reference instead of copying it per node.
+fn enqueue_function_value_selectors_in_node(a &flat.FlatAst, collector &CallCollector, fn_decls map[string]FnDeclInfo, id flat.NodeId, mut used map[string]bool, mut queue []string) {
 	if int(id) < 0 || int(id) >= a.nodes.len {
 		return
 	}
@@ -6831,7 +6898,8 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
 				if collect_initializer_ref && !c.selector_base_is_local(child, local_values)
 					&& child.children_count > 0 {
 					base := c.a.child_node(child, 0)
-					if base.kind == .ident && base.value_text().len > 0 && child.value_text().len > 0 {
+					if base.kind == .ident && base.value_text().len > 0 && child.value_text().len > 0
+						&& c.selector_may_name_const(child.value_text()) {
 						c.add_initializer_ref_candidates('${base.value_text()}.${child.value_text()}', cur_module, imports, mut initializer_refs)
 					}
 				}
@@ -7297,7 +7365,8 @@ fn (c &CallCollector) collect_initializer_expr_refs(node &flat.Node, cur_module 
 		.selector {
 			if node.children_count > 0 {
 				base := c.a.child_node(node, 0)
-				if base.kind == .ident && base.value_text().len > 0 && node.value_text().len > 0 {
+				if base.kind == .ident && base.value_text().len > 0 && node.value_text().len > 0
+					&& c.selector_may_name_const(node.value_text()) {
 					c.add_initializer_ref_candidates('${base.value_text()}.${node.value_text()}', cur_module, imports, mut refs)
 				}
 			}
@@ -7330,7 +7399,8 @@ fn (c &CallCollector) collect_initializer_refs_with_locals(node &flat.Node, cur_
 			.selector {
 				if !c.selector_base_is_local(child, local_values) && child.children_count > 0 {
 					base := c.a.child_node(child, 0)
-					if base.kind == .ident && base.value_text().len > 0 && child.value_text().len > 0 {
+					if base.kind == .ident && base.value_text().len > 0 && child.value_text().len > 0
+						&& c.selector_may_name_const(child.value_text()) {
 						c.add_initializer_ref_candidates('${base.value_text()}.${child.value_text()}', cur_module, imports, mut refs)
 					}
 				}
@@ -7357,6 +7427,15 @@ fn (c &CallCollector) collect_initializer_refs_with_locals(node &flat.Node, cur_
 			}
 		}
 	}
+}
+
+// selector_may_name_const reports whether `base.member` can name a constant. Every
+// candidate spelling of such a selector ends in `.member` or is `member`, and a
+// complete index holds the last segment of every constant: most selectors name a
+// field or a type, and need no candidate strings.
+@[inline]
+fn (c &CallCollector) selector_may_name_const(member string) bool {
+	return !c.const_suffixes_complete || c.const_suffixes[member] || member.index_u8(`.`) >= 0
 }
 
 fn (c &CallCollector) add_initializer_ref_candidates(name string, cur_module string, imports map[string]string, mut refs []string) {
@@ -7408,12 +7487,14 @@ fn (c &CallCollector) checked_local_bindings(root &flat.Node, cur_module string,
 		ident_names: names
 	}
 	mut ident_names_owned := false
-	mut bindings := map[string]bool{}
+	// The nodes that bound a name so far. Only a binding of a sum type asks whether
+	// its name was bound before: that searches this list, and no name is hashed.
+	mut binders := []flat.NodeId{cap: int(root.children_count)}
 	mut param_index := 0
 	for i in 0 .. root.children_count {
 		param := c.a.child_node(root, i)
 		if param.kind != .param || param.value.len == 0 { continue }
-		bindings[param.value] = true
+		binders << c.a.child(root, i)
 		result.type_names.set_id(param.value, u32(0))
 		if param_index < params.len && markused_direct_sum_type(params[param_index]) {
 			result.sum_types[param.value] = c.tc.semantic_type_id(params[param_index]) or { return none }
@@ -7465,12 +7546,12 @@ fn (c &CallCollector) checked_local_bindings(root &flat.Node, cur_module string,
 					return none
 				}
 				if markused_direct_sum_type(typ) {
-					if binding.value in bindings { return none }
+					if markused_name_is_bound(c.a, binders, binding.value) { return none }
 					result.sum_types[binding.value] = c.tc.semantic_type_id(typ) or { return none }
 				} else if binding.value in result.sum_types {
 					return none
 				}
-				bindings[binding.value] = true
+				binders << binding_id
 				loop_names[binding.value] = true
 				if !result.ident_names[binding.value] {
 					if !ident_names_owned {
@@ -7508,12 +7589,12 @@ fn (c &CallCollector) checked_local_bindings(root &flat.Node, cur_module string,
 					return none
 				}
 				if markused_direct_sum_type(typ) {
-					if lhs.value in bindings { return none }
+					if markused_name_is_bound(c.a, binders, lhs.value) { return none }
 					result.sum_types[lhs.value] = c.tc.semantic_type_id(typ) or { return none }
 				} else if lhs.value in result.sum_types {
 					return none
 				}
-				bindings[lhs.value] = true
+				binders << lhs_id
 				if outer {
 					if result.type_names.contains(lhs.value) {
 						return none
@@ -7564,6 +7645,17 @@ fn (c &CallCollector) checked_local_bindings(root &flat.Node, cur_module string,
 		}
 	}
 	return result
+}
+
+// markused_name_is_bound reports whether one of the binder nodes has this name.
+@[direct_array_access]
+fn markused_name_is_bound(a &flat.FlatAst, binders []flat.NodeId, name string) bool {
+	for id in binders {
+		if a.node(id).value == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Intern only receiver types actually queried by call collection. Validation
@@ -7729,6 +7821,12 @@ fn markused_local_value_names_with_scratch(a &flat.FlatAst, node &flat.Node, mut
 		for i in 0 .. child.children_count {
 			next_id := a.child(child, i)
 			if int(next_id) >= 0 {
+				// About half of the nodes are leaves that the loop above ignores.
+				next := a.node(next_id)
+				if next.children_count == 0
+					&& next.kind !in [.param, .for_in_stmt, .lambda_expr] {
+					continue
+				}
 				stack.push(next_id)
 			}
 		}
@@ -10700,9 +10798,12 @@ fn (c &CallCollector) struct_lookup_name(type_name_id u32, cur_module string) u3
 		}
 		return u32(0)
 	}
-	if info := c.struct_decls[type_name_id] {
-		if info.module.len == 0 || info.module == cur_module { return type_name_id }
-	}
+	// A struct is indexed by its bare name as well as by its qualified one (the
+	// first declaration of a name holds the bare key). Without the bare key no
+	// module declares the type, and most types asked about are not structs: do
+	// not compose (and intern) a qualified spelling for each module that asks.
+	info := c.struct_decls[type_name_id] or { return u32(0) }
+	if info.module.len == 0 || info.module == cur_module { return type_name_id }
 	if cur_module.len > 0 && cur_module != 'main' && cur_module != 'builtin' {
 		qualified := flat.source_type_composition_two(.qualified, flat.source_type_id(cur_module), type_name_id)
 		if qualified in c.struct_decls { return qualified }
@@ -12415,10 +12516,15 @@ fn markused_c_name(name string) string {
 
 // A literal cast can bypass the type interner. Check the original spelling
 // as well, excluding builtin's own u128 method bodies.
+@[direct_array_access]
 fn integer_runtime_helpers(a &flat.FlatAst, tc &types.TypeChecker) (bool, bool) {
 	mut multi := tc.custom_integer_widths().any(it > 64)
 	mut packed := false
 	mut builtin := false
+	// Both questions below depend on the spelling alone, and the nodes of a
+	// program share a few thousand of them: ask each spelling once.
+	// Bit 0: not a wide integer. Bit 1: not a packed array.
+	mut asked := []u8{len: 4096}
 	for i in 0 .. a.nodes.len {
 		node := &a.nodes[i]
 		// Scripts without an explicit module declaration still start a new module.
@@ -12430,11 +12536,26 @@ fn integer_runtime_helpers(a &flat.FlatAst, tc &types.TypeChecker) (bool, bool) 
 		} else {
 			node.typ
 		}
-		if !multi && id != 0 && flat.integer_width(flat.source_type_name(id)) > 64 { multi = true }
+		if !multi && id != 0 {
+			if int(id) >= asked.len {
+				asked << []u8{len: int(id) + 1 - asked.len + asked.len / 2}
+			}
+			if asked[int(id)] & 1 == 0 {
+				asked[int(id)] |= 1
+				if flat.integer_width(flat.source_type_name(id)) > 64 { multi = true }
+			}
+		}
 		if !packed && node.kind in [.array_init, .field_decl, .param, .type_decl, .fn_decl] {
-			if info := flat.packed_array(if id != 0 { id } else { node.source_value_id() }) {
-				packed = true
-				multi = multi || info.bits > 64
+			packed_id := if id != 0 { id } else { node.source_value_id() }
+			if int(packed_id) >= asked.len {
+				asked << []u8{len: int(packed_id) + 1 - asked.len + asked.len / 2}
+			}
+			if packed_id != 0 && asked[int(packed_id)] & 2 == 0 {
+				asked[int(packed_id)] |= 2
+				if info := flat.packed_array(packed_id) {
+					packed = true
+					multi = multi || info.bits > 64
+				}
 			}
 		}
 		if packed && multi { break }
