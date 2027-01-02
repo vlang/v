@@ -453,3 +453,63 @@ fn test_cache_does_not_record_constraint_skips() {
 	assert_selection_summary(result, 0, '1 skipped, 1 total')
 	assert os.walk_ext(cache_dir, '.verdict').len == 0
 }
+
+const cone_stub_source = 'module main\nimport os\nfn main() {\n' +
+	'\targs := os.args[1..]\n' +
+	'\tif args.len > 0 && args[0] == "-print-v-files" {\n' +
+	'\t\tlog := os.getenv("VTEST_CONE_LOG")\n' +
+	'\t\tif log != "" {\n' +
+	'\t\t\tmut f := os.open_file(log, "a")!\n' +
+	'\t\t\tf.write_string(args.last() + "\\n")!\n' +
+	'\t\t\tf.close()\n' +
+	'\t\t}\n' +
+	'\t}\n' +
+	'\treal := os.getenv("VTEST_REAL_VEXE")\n' +
+	'\tmut cmd := [real]\n' +
+	'\tcmd << args\n' +
+	'\tres := os.exec(cmd)\n' +
+	'\tif res.output != "" { print(res.output) }\n' +
+	'\texit(res.exit_code)\n}\n'
+
+// `--changed --cache` must compute each test file's dependency cone only once.
+fn test_changed_and_cache_compute_each_cone_once() {
+	os.chdir(selection_root)!
+	os.exec_opt(['git', 'config', 'core.autocrlf', 'false'])!
+	ext := $if windows { '.exe' } $else { '' }
+	stub := os.join_path(selection_root, 'cone_stub' + ext)
+	stub_src := os.join_path(selection_root, 'cone_stub.v')
+	os.write_file(stub_src, cone_stub_source)!
+	build := cmdexec.run_with_timeout(@VEXE, ['-cc', 'tcc', '-o', stub, stub_src], 180_000)
+	assert build.exit_code == 0, build.output
+	runner_file := os.join_path(selection_root, 'cmd/tools/testing/output_normal.v')
+	os.mkdir_all(os.dir(runner_file))!
+	os.write_file(runner_file, 'module testing\n')!
+	write_selection_fixture('cone/lib/lib.v', 'module lib\n\npub fn value() int { return 1 }\n')
+	write_selection_fixture('cone/a_test.v',
+		'import lib\n\nfn test_a() { assert lib.value() >= 1 }\n')
+	write_selection_fixture('cone/b_test.v',
+		'import lib\n\nfn test_b() { assert lib.value() >= 1 }\n')
+	os.exec_opt(['git', 'add', 'cone'])!
+	os.exec_opt(['git', '-c', 'user.email=test@example.com', '-c', 'user.name=test', 'commit',
+		'-q', '-m', 'cone fixtures'])!
+	write_selection_fixture('cone/lib/lib.v', 'module lib\n\npub fn value() int { return 2 }\n')
+	log := os.join_path(selection_root, 'cone_calls.log')
+	os.rm(log) or {}
+	saved_vexe := os.getenv('VEXE')
+	saved_log := os.getenv_opt('VTEST_CONE_LOG') or { '' }
+	saved_real := os.getenv_opt('VTEST_REAL_VEXE') or { '' }
+	defer {
+		os.setenv('VEXE', saved_vexe, true)
+		os.setenv('VTEST_CONE_LOG', saved_log, true)
+		os.setenv('VTEST_REAL_VEXE', saved_real, true)
+	}
+	os.setenv('VEXE', stub, true)
+	os.setenv('VTEST_CONE_LOG', log, true)
+	os.setenv('VTEST_REAL_VEXE', @VEXE, true)
+	cache_dir := os.join_path(selection_root, 'cone verdicts')
+	result := run_selection(['test', '--changed', '--cache=${cache_dir}', 'cone'])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('2 passed, 2 total'), result.output
+	calls := os.read_file(log) or { panic(err) }.split_into_lines().filter(it != '')
+	assert calls.len == 2, 'expected one -print-v-files call per test file, got: ${calls}'
+}
