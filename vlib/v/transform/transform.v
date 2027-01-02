@@ -5133,8 +5133,10 @@ fn (mut t Transformer) collect_types() {
 					bare_name := if name.starts_with('C.') { name[2..] } else { name }
 					c_fn_name := if name.starts_with('C.') { name } else { 'C.${name}' }
 					t.fn_ret_types.set_id(c_fn_name, ret_typ_id)
+					// Explicit `fn C.name()` declarations are only callable with `C.`.
 					// A C alias must not replace a V function's return type, such as malloc's &u8.
-					if isnil(t.tc) || bare_name !in t.tc.v_fn_semantic_names {
+					if !node.is_explicit_c_fn() && !name.starts_with('C.')
+						&& (isnil(t.tc) || bare_name !in t.tc.v_fn_semantic_names) {
 						t.fn_ret_types.set_id(bare_name, ret_typ_id)
 					}
 				}

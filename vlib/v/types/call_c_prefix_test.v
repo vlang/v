@@ -45,3 +45,64 @@ fn test_c_call_prefix_guard_preserves_external_and_ordinary_calls() {
 		}
 	}
 }
+
+fn test_explicit_c_fn_decls_require_c_prefix() {
+	for fast_mode in [false, true] {
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_text('explicit_c_decls.v', 'module main\nfn C.labs(a i64) i64\nfn C.printf(fmt &char, ...) int\nfn JS.alert(msg string)\nfn plain_bodyless(a int) int\nfn main() {}\n')
+		assert p.diagnostics.len == 0, '${p.diagnostics}'
+		mut c_nodes := map[string]bool{}
+		for node in a.nodes {
+			if node.kind == .c_fn_decl {
+				c_nodes[node.value] = node.is_explicit_c_fn()
+			}
+		}
+		assert c_nodes['labs'] == true
+		assert c_nodes['printf'] == true
+		assert c_nodes['alert'] == false
+		assert c_nodes['plain_bodyless'] == false
+		mut tc := TypeChecker.new(a)
+		tc.valid_diagnostic_fast = fast_mode
+		tc.collect(a)
+		assert 'C.labs' in tc.fn_ret_types
+		assert 'labs' !in tc.fn_ret_types
+		assert 'C.labs' in tc.fn_param_types
+		assert 'labs' !in tc.fn_param_types
+		assert 'C.printf' in tc.fn_ret_types
+		assert 'printf' !in tc.fn_ret_types
+		assert tc.c_variadic_fns['C.printf']
+		assert !tc.c_variadic_fns['printf']
+	}
+
+	mut p_err := parser.Parser.new(pref.new_preferences())
+	a_err := p_err.parse_text('bare_c_use.v', 'module main\nfn C.labs(a i64) i64\nfn C.printf(fmt &char, ...) int\nfn main() {\n\t_ = labs(-1)\n\tprintf(c"hi")\n\tf := labs\n\t_ = f\n}\n')
+	assert p_err.diagnostics.len == 0, '${p_err.diagnostics}'
+	mut tc_err := TypeChecker.new(a_err)
+	tc_err.diagnose_unknown_calls = true
+	tc_err.collect(a_err)
+	_ = tc_err.check_semantics_opt(false)
+	msgs := tc_err.errors.map(it.msg)
+	assert 'unknown function: labs' in msgs, '${msgs}'
+	assert 'unknown function: printf' in msgs, '${msgs}'
+	assert 'undefined variable: `labs`' in msgs, '${msgs}'
+
+	mut p_ok := parser.Parser.new(pref.new_preferences())
+	a_ok := p_ok.parse_text('valid_c_and_v_same_name.v', 'module main\nfn C.labs(a i64) i64\nfn C.printf(fmt &char, ...) int\nfn labs(a i64) i64 { return a + 1 }\nfn printf(s string) string { return s }\nfn main() {\n\t_ = C.labs(-1)\n\tf := C.labs\n\t_ = f(-2)\n\t_ = labs(1)\n\t_ = printf("ok")\n}\n')
+	assert p_ok.diagnostics.len == 0, '${p_ok.diagnostics}'
+	mut tc_ok := TypeChecker.new(a_ok)
+	tc_ok.diagnose_unknown_calls = true
+	tc_ok.collect(a_ok)
+	_ = tc_ok.check_semantics_opt(false)
+	assert tc_ok.errors.len == 0, '${tc_ok.errors}'
+	assert tc_ok.c_variadic_fns['C.printf']
+	assert !tc_ok.c_variadic_fns['printf']
+
+	mut p_tr := parser.Parser.new(pref.new_preferences())
+	a_tr := p_tr.parse_text('translated_bodyless.v', '@[translated]\nmodule main\nfn labs(a i64) i64\nfn main() { _ = labs(-1) }\n')
+	assert p_tr.diagnostics.len == 0, '${p_tr.diagnostics}'
+	mut tc_tr := TypeChecker.new(a_tr)
+	tc_tr.diagnose_unknown_calls = true
+	tc_tr.collect(a_tr)
+	_ = tc_tr.check_semantics_opt(false)
+	assert tc_tr.errors.len == 0, '${tc_tr.errors}'
+}

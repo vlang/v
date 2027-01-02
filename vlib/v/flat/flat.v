@@ -501,6 +501,9 @@ pub const node_flag_channel_str = u8(64)
 // node_flag_variadic_call preserves the checker's V variadic call selection,
 // including function values whose packed array type does not carry that metadata.
 pub const node_flag_variadic_call = u8(128)
+// node_flag_explicit_c_fn marks a `.c_fn_decl` declared with an explicit `C.` prefix.
+// The bit is shared with the call-only variadic flag above.
+pub const node_flag_explicit_c_fn = u8(128)
 // node_flag_deprecated marks a declaration carrying `@[deprecated]` (see
 // Node.is_deprecated()). The bit is free on declaration kinds such as
 // `fn_decl`, whose other flags are skip_ownership_drops and static_type_method.
@@ -768,6 +771,12 @@ pub fn (n &Node) is_mut_builtin_pointer_param() bool {
 @[inline]
 pub fn (n &Node) is_generic_value_param() bool {
 	return n.kind == .param && (n.flags & node_flag_generic_value_param) != 0
+}
+
+// is_explicit_c_fn reports whether this declaration explicitly names a `C.` function.
+@[inline]
+pub fn (n &Node) is_explicit_c_fn() bool {
+	return n.kind == .c_fn_decl && (n.flags & node_flag_explicit_c_fn) != 0
 }
 
 // set_freed_assignment updates the assignment's `@[freed]` marker.

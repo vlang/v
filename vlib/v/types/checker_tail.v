@@ -5067,7 +5067,7 @@ fn (mut tc TypeChecker) invalid_ierror_return_expr_type_name(id flat.NodeId, exp
 
 // c_fn_decl_is_explicit_c reports whether a declaration explicitly names the C namespace.
 pub fn (tc &TypeChecker) c_fn_decl_is_explicit_c(node flat.Node) bool {
-	if node.value.starts_with('C.') {
+	if node.is_explicit_c_fn() || node.value.starts_with('C.') {
 		return true
 	}
 	source := tc.source_for_file(node.pos.id) or { return false }

@@ -1,0 +1,21 @@
+fn C.labs(a i64) i64
+
+fn fn_val_builtin() {
+	f := strlen
+	_ = f
+}
+
+fn fn_val_user() {
+	f := labs
+	_ = f
+}
+
+fn main() {
+	fn_val_builtin()
+	fn_val_user()
+	println(strlen(c'abc'))
+	printf(c'hi\n')
+	println(memcmp(c'a', c'b', 1))
+	println(getenv(c'HOME'))
+	println(labs(-1))
+}

@@ -5672,21 +5672,31 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 				tc.c_fn_module_param_types[module_key] = ptypes.clone()
 				tc.c_fn_module_variadic[module_key] = is_variadic
 				tc.unsafe_c_fns[module_key] = !node.is_mut
-				if node.value !in tc.v_fn_semantic_names {
-					tc.register_fn_signature(node.value, ret_type, ptypes, []bool{}, is_variadic, false)
-				}
 				if is_variadic {
 					tc.c_fn_abi_variadic_prefixes[c_name] = if ptypes.len > 0 {
 						ptypes.len - 1
 					} else {
 						0
 					}
-					tc.register_c_variadic_fn(node.value)
 				}
-				if !node.value.starts_with('C.') {
-					tc.register_fn_signature('C.${node.value}', ret_type, ptypes, []bool{}, is_variadic, false)
+				if tc.c_fn_decl_is_explicit_c(node) {
+					// Explicit `fn C.name()` declarations are only callable via `C.name`.
+					tc.register_fn_name_alias(c_name, ret_type, ptypes, []bool{}, is_variadic, false)
 					if is_variadic {
-						tc.register_c_variadic_fn('C.${node.value}')
+						tc.register_c_variadic_fn_with_lowered(c_name, c_name)
+					}
+				} else {
+					if node.value !in tc.v_fn_semantic_names {
+						tc.register_fn_signature(node.value, ret_type, ptypes, []bool{}, is_variadic, false)
+					}
+					if is_variadic {
+						tc.register_c_variadic_fn(node.value)
+					}
+					if !node.value.starts_with('C.') {
+						tc.register_fn_name_alias(c_name, ret_type, ptypes, []bool{}, is_variadic, false)
+						if is_variadic {
+							tc.register_c_variadic_fn_with_lowered(c_name, c_name)
+						}
 					}
 				}
 			}
