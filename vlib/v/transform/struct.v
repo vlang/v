@@ -49,10 +49,14 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 	// prelude before the struct initializer while earlier field values stay inline. The temps
 	// that order a field's nested operands (`items: src(mut calls)[low(mut calls)..]`) are
 	// declared before the struct initializer too.
-	copy_start := t.partial_field_copies.len
 	mut last_hoisting_field := -1
+	mut last_leaving_field := -1
+	mut field_guards := []NodeId{}
 	for i in 0 .. node.children_count {
 		child := t.child_value(node, i)
+		if is_field_init(child) && t.operand_leaves_early(t.first_child(child)) {
+			last_leaving_field = i
+		}
 		if is_field_init(child)
 			&& (t.operand_hoists_value_branch(t.first_child(child))
 				|| t.operand_spills_ordered_operands(t.first_child(child))) {
@@ -224,18 +228,16 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 				}
 				copied := new_val != before_clone && !isnil(t.tc) && t.tc.autofree_mode
 					&& !t.cur_fn_manualfree && t.borrowed_projection_clone_required(val_id, field_type)
-				new_val = t.snapshot_transformed_expr_for_reuse(new_val, snap_typ, 'Sf')
-				// Until the literal is complete, propagation must release the copy.
-				// A borrowed or moved field still follows its source's cleanup rules.
-				if copied {
-					t.partial_field_copies << PartialFieldCopy{
-						fn_name: t.cur_fn_name
-						name:    t.node_value(new_val).value
-						typ:     snap_typ
-					}
+				if i < last_leaving_field
+					&& (copied || t.field_value_is_owned(val_id, new_val, snap_typ)) {
+					// No struct has this value yet if a later field leaves the function.
+					new_val = t.materialize_guarded_value(new_val, snap_typ, mut field_guards)
+				} else {
+					new_val = t.snapshot_transformed_expr_for_reuse(new_val, snap_typ, 'Sf')
 				}
 			}
 			t.drain_pending(mut prelude)
+			if i == last_leaving_field { prelude << field_guards }
 			if int(child_id) in t.local_closure_field_cleanups {
 				mut closure_type := field_type
 				if closure_type == 0 {
@@ -271,7 +273,6 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 			field_ids << child_id
 		}
 	}
-	t.partial_field_copies.trim(copy_start)
 	if promoted_fields.len > 0 {
 		t.pending_stmts << prelude
 		prelude.clear()

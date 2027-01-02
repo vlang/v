@@ -165,8 +165,9 @@ Destructors run in reverse declaration order, at the end of the declaring
 lexical scope. They run on normal exit, `return`, `break`, `continue`, and on
 failed `?`/`!` propagation. A failed propagation destroys only locals that were
 already initialized inside the scope where the failure occurred.
-If a field initializer propagates an error or `none`, V also releases independent
-copies of local strings made for earlier fields of that struct literal.
+If a field initializer leaves the function or the loop, with `!`, `?` or an `or` block
+that returns, breaks or continues, V also releases the new values and the independent
+copies made for earlier fields of that struct literal.
 If an array element propagates an error or `none`, V releases the partially built
 array buffer. Earlier local variables retain their usual cleanup rules.
 
