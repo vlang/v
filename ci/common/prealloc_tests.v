@@ -9,6 +9,7 @@ pub const prealloc_plain_test_files = [
 	'vlib/builtin/map_prealloc_test.v',
 	'vlib/builtin/prealloc_block_pool_limit_test.v',
 	'vlib/builtin/prealloc_discard_test.v',
+	'vlib/builtin/prealloc_hugepage_test.v',
 	'vlib/builtin/prealloc_pool_test.v',
 	'vlib/builtin/prealloc_realloc_shrink_test.v',
 	'vlib/builtin/prealloc_scope_ownership_test.v',
