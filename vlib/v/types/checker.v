@@ -22769,8 +22769,18 @@ fn source_line_start(source string, offset int) int {
 }
 
 fn (tc &TypeChecker) source_for_file(file_id int) ?string {
+	// The bodies checked with one smartcast filter ask for the file they are in.
+	mut filter := tc.smartcast_key_filter
+	if !isnil(filter) && filter.by_file_id == file_id {
+		return filter.by_file_text
+	}
 	file := tc.a.source_files[file_id] or { return none }
-	return tc.source_texts_by_file[file.name] or { return none }
+	source := tc.source_texts_by_file[file.name] or { return none }
+	if !isnil(filter) {
+		filter.by_file_id = file_id
+		filter.by_file_text = source
+	}
+	return source
 }
 
 fn (tc &TypeChecker) source_for_span(pos token.Pos) ?string {

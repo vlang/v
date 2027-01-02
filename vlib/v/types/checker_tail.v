@@ -287,7 +287,7 @@ fn compound_assignment_infix_op(op flat.Op) ?flat.Op {
 @[direct_array_access]
 fn (tc &TypeChecker) source_text_for_node(id flat.NodeId) string {
 	node := *(tc.checked_node(id) or { return '' })
-	source := tc.source_texts_by_id[node.pos.id] or {
+	source := tc.checked_body_source_text(node.pos.id) or {
 		file := tc.a.source_files[node.pos.id] or { return node.value }
 		tc.source_texts_by_file[file.name] or { return node.value }
 	}
