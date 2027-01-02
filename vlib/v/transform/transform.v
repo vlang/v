@@ -19259,6 +19259,10 @@ fn transform_interface_field_type_contains_self_by_value(typ types.Type, name_id
 fn (mut t Transformer) build_interface_field_assign_chain(base_ptr NodeId, impl_index &types.InterfaceImplIndex, field string, field_type_id u32, rhs NodeId, op Op, idx int) NodeId {
 	if idx >= impl_index.names.ids.len { return t.make_empty() }
 	impl_id := impl_index.names.ids[idx]
+	// Only the instances of a generic struct have values and a C type.
+	if t.interface_impl_is_open_generic(impl_id) {
+		return t.build_interface_field_assign_chain(base_ptr, impl_index, field, field_type_id, rhs, op, idx + 1)
+	}
 	type_id := impl_index.ids[impl_id] or {
 		return t.build_interface_field_assign_chain(base_ptr, impl_index, field, field_type_id, rhs, op, idx + 1)
 	}
@@ -19314,7 +19318,8 @@ fn (mut t Transformer) build_interface_field_selector_chain(base NodeId, base_ty
 	base_type_shape_3 := source_type_shape(base_type_id)
 	if idx >= impl_index.names.ids.len { return fallback }
 	impl_id := impl_index.names.ids[idx]
-	if t.has_used_fn_filter() && !t.interface_boxed_type_used(iface_name_id, impl_id) {
+	if t.interface_impl_is_open_generic(impl_id)
+		|| (t.has_used_fn_filter() && !t.interface_boxed_type_used(iface_name_id, impl_id)) {
 		return t.build_interface_field_selector_chain(base, base_type_id, iface_name_id, impl_index, field,
 			field_type_id, fallback, addressable, idx + 1)
 	}
