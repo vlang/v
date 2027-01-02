@@ -1815,6 +1815,10 @@ When this function is called you are free to do anything you want with the TCP
 connection and veb will not interfere. This means that we are responsible for
 sending a response over the connection and closing it.
 
+Headers and cookies that were set on the response before the first call of `ctx.takeover_conn()`
+are available from `ctx.takeover_header()`. Use it instead of `ctx.res.header` in another thread,
+because after-middleware may still change `ctx.res.header`.
+
 ### HTTPS connection takeover
 
 For a WebSocket upgrade on an HTTPS listener, validate the upgrade request and call

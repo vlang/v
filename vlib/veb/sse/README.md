@@ -22,6 +22,13 @@ handle the connection ourself by calling `ctx.takeover_conn()` and returning an 
 with `veb.no_result()`. veb will not close the connection and we can handle
 the connection in a separate thread.
 
+`sse.start_connection` sends the status 200 with the headers and cookies that were set on the
+response, by middleware such as `veb.cors` or by the handler, when `ctx.takeover_conn()` was
+first called. Later changes are not sent, including those made by `after` middleware.
+`Content-Type: text/event-stream`, `Connection: keep-alive` and `Server: veb` replace any other
+values, `Content-Length` and `Transfer-Encoding` are left out, and `Cache-Control: no-cache` is
+added if the response has no `Cache-Control`.
+
 **Example:**
 
 ```v ignore

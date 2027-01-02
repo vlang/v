@@ -76,6 +76,10 @@ mut:
 	// raw client file descriptor, used by the fasthttp backend to create a TcpConn
 	// on demand when takeover_conn() is called
 	client_fd int = -1
+	// header_at_takeover is the copy of `res.header` made by the first call of
+	// takeover_conn(). It never changes, so the thread that sends the response
+	// can read it while after-middleware writes to `res.header`.
+	header_at_takeover &http.Header = unsafe { nil }
 	// already_compressed indicates that the response body is already compressed (zstd/gzip)
 	// and the compression middlewares should skip it
 	already_compressed bool
@@ -1059,9 +1063,26 @@ pub fn (mut ctx Context) set_content_type(mime string) {
 // send over the connection and you can send multiple responses.
 // This function is useful when you want to keep the connection alive and/or
 // send multiple responses. Like with the SSE. Use takeover_tls_conn for HTTPS.
+// The first call also saves a copy of the response header, see takeover_header.
 pub fn (mut ctx Context) takeover_conn() {
+	if ctx.header_at_takeover == nil {
+		ctx.header_at_takeover = &http.Header{
+			...ctx.res.header
+		}
+	}
 	ctx.takeover_mode = .manual
 	ctx.prepare_takeover_conn()
+}
+
+// takeover_header returns the response header as it was when takeover_conn was
+// first called, or an empty header if it was not called. Use it to send the
+// response from another thread: reading `ctx.res.header` there is a data race,
+// because after-middleware may change it at the same time.
+pub fn (ctx &Context) takeover_header() http.Header {
+	if ctx.header_at_takeover == nil {
+		return http.Header{}
+	}
+	return *ctx.header_at_takeover
 }
 
 fn (mut ctx Context) prepare_takeover_conn() {
