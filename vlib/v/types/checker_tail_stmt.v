@@ -23683,8 +23683,19 @@ pub fn (tc &TypeChecker) ownership_type_has_clone_method(typ &Type) bool {
 }
 
 fn (tc &TypeChecker) ownership_clone_method_matches_type(info CallInfo, typ &Type) bool {
-	return info.params_known && tc.min_required_arg_count(info) == 1
-		&& semantic_types_equal(unalias_type(info.return_type), unalias_type(typ))
+	if !info.params_known || tc.min_required_arg_count(info) != 1 {
+		return false
+	}
+	returned := unalias_type(info.return_type)
+	expected := unalias_type(typ)
+	if semantic_types_equal(returned, expected) {
+		return true
+	}
+	// A method of a generic struct of a module spells a type argument of the program with
+	// its module, `arc.Arc[main.Resource]` for `arc.Arc[Resource]`.
+	returned_id := flat.source_type_syntax(returned.source_type_id()).main_unlocked()
+	return returned_id != 0
+		&& returned_id == flat.source_type_syntax(expected.source_type_id()).main_unlocked()
 }
 
 fn receiver_type_name_variant(t &Type, fixed_array_prefix bool, shorten_modules bool) u32 {
