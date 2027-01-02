@@ -1,0 +1,30 @@
+struct Point {
+	x int
+}
+
+fn least[T](a T, b T) T {
+	return if a < b { a } else { b }
+}
+
+fn negate[T](a T) T {
+	return -a
+}
+
+fn last[T](a []T) T {
+	return a[0]
+}
+
+fn none_given[T]() int {
+	return 1
+}
+
+fn main() {
+	BODY
+}
+---
+println(least(5, 'x'))
+println(negate('x'))
+println(last(1))
+println(none_given())
+println(least(1))
+println(negate(Point{1}).x)

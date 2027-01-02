@@ -1,0 +1,41 @@
+true
+false
+false
+eof
+0
+false
+true
+true
+7
+bad
+line 7: bad
+0
+false
+false
+true
+plain
+0
+false
+false
+true
+coded; code: 5
+0
+5
+true
+false
+10
+bad
+7
+7
+true
+
+eof
+bad
+plain
+7
+5
+false
+coded; code: 5
+true
+3
+3

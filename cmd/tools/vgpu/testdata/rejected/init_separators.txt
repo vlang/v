@@ -1,0 +1,62 @@
+type Id = u32
+
+
+const size = 4
+
+const big = size * 2
+
+const total = big + 1
+
+struct V {
+mut:
+	by_fn map[int][]Id
+	buf   [size]u8
+	wide  [big]u64
+}
+
+struct P {
+	x int = 3
+}
+
+enum Color {
+	red
+	green
+}
+
+fn show(a []int) {
+	println(a.len)
+	for x in a {
+		println(x)
+	}
+}
+
+fn sum(a [4]int) int {
+	return a[0] + a[3]
+}
+
+fn opt(n int) ?int {
+	if n > 2 {
+		return none
+	}
+	return n
+}
+
+fn side(n int) int {
+	println(n)
+	return n
+}
+
+fn main() {
+	BODY
+}
+---
+x := ['a' 'b']\nprintln(x[1])
+x := [[1] [2, 3]]\nprintln(x.len)
+a := 3\nx := [a (a)]\nprintln(x.len)
+a := 3\nx := [a *a]\nprintln(x.len)
+a := 3\nx := [a &a]\nprintln(x.len)
+a := 3\nb := a\n*a\nprintln(b)
+a := 3\nb := a\n\t* a\nprintln(b)
+a := 3\nb := a\n\t& 1\nprintln(b)
+a := size\n-4\nprintln(a)
+println(side(4\n- 2))

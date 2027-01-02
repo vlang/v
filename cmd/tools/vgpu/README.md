@@ -802,6 +802,16 @@ These additions take precedence over the limits named above.
   and an argument of a sum type to a reference.
 - `err is E` and `err !is E` for a struct that embeds `Error` or has the methods `msg` and `code`,
   with the smart cast of `err`. `msg` and `code` do not have to be public.
+- `x != none` and `x == none` cast an option to its payload in the code that runs only when it has
+  one, for variables and field paths, like a smart cast of a sum type.
+- Arms of a value `if` or `match` can mix an option with `none`, and an integer with an alias of
+  it.
+- Elements of an array of a sum type convert to the sum: `[Type(a), b]`, and `[a, b]` where the
+  context is `[]Type`.
+- Arms of a value `if` or `match` can hold different functions of one signature. A mutable
+  variable declared with `unsafe { nil }` is a `voidptr`.
+- `a << b` appends one element if the array `b` is a variant of the sum type of the elements and
+  is a literal or a variable, as in V.
 - A struct argument fits a `&Struct` parameter and a struct reference fits a `Struct` parameter,
   as in `child(node, 0)`. References to variables, fields and elements (`&x`, `&x.f`,
   `&x.items[i].f`) see later changes to them.
@@ -815,6 +825,10 @@ These additions take precedence over the limits named above.
 - A `voidptr` parameter takes any pointer, a literal `0`, or a variable, which is passed by its
   address.
 - A reference to a sum type fits a parameter of the sum type.
+- `sort_with_compare()` takes a comparison function for elements of any type. `mut *p` passes what
+  a reference points to.
+- Any pointer is stored as a `voidptr`, and a `voidptr` fits any pointer parameter of a C
+  function.
 - Assignments, all compound operators, `++`, `--` and `<<` accept any target: nested fields,
   elements, map values, globals, embedded records and dereferenced pointers, also in multiple
   assignments.
@@ -829,7 +843,19 @@ These additions take precedence over the limits named above.
 - Interface values keep a reference they were made from; `mut` methods are called on any interface
   field.
 - A function can have up to 252 variables (64 before).
-- `mut static` variables with a constant number, string or bool.
+- Integer aliases keep their type as `if` and `match` values, keys and values of map literals, and
+  after unary minus; `println` uses their `str` method.
+- `!` and `?` in `main` end the program with a panic when the call fails; `?` after an option
+  value and `!` after an index (`m[key]!`, `a[i]!`) pass a failure on.
+- A method with a reference receiver (`fn (g &T)`) works on the object of the caller: it can call
+  `mut` methods, write to fields in `unsafe` and return the receiver. Methods can change values
+  behind a reference in an immutable variable.
+- Statements continue after a call: `t.next().put(n)!`, `t.list()[1].show()`. `{ ... }` blocks
+  have a scope and defers of their own.
+- `mut x.y` and `mut x[i]` arguments also take the parts of an immutable `x`, as in V. The
+  captured values of a closure are an exception.
+- `$if 'text' == 'text'` compares string literals. Code after `exit()` in an `or` block is dropped
+  or compiled as unreachable code.
 - `[]T{len: n, cap: m, init: x}` with every element type; `init` runs for each element and can use
   `index`, in fixed arrays too.
 - Struct spread `S{...old, x: 1}`.
@@ -852,6 +878,11 @@ These additions take precedence over the limits named above.
   `@[flag]` and `as u8` enums.
 - `trim`, `drop`, `delete_many`, `grow_len` and `grow_cap` of an array in any assignable place.
 - Clamped slices of strings and arrays: `s#[-3..]`, `a#[..-1]`, `s#[a..b]`.
+- Maps whose keys are integer aliases can hold lists of named types, and map literals take alias
+  keys and values.
+- A `mut t T` argument or receiver stands for a reference where one is expected, as in `Node{
+  parent: t }`, `items << t` or `&T(t)`, and `*t` copies it. `f(mut *p)` passes what a reference
+  or a pointer to an array points at.
 - Flag enum methods `has`, `all`, `is_empty`, `set`, `clear`, `toggle`, `set_all` and `clear_all`.
 - Functions and constants of `builtin`: `panic`, `panic_n`, `print`, `eprint`, `flush_stdout`,
   `int_min`, `int_max`, `malloc`, `vcalloc`, `tos` and related ones, `vmemcpy`, `vmemcmp`,
@@ -868,6 +899,17 @@ These additions take precedence over the limits named above.
 - `Flag.zero()`, `~flags` and `unsafe { Enum(n) }`.
 - References to sum types: `&Typ(value)`, and a `&Typ` where a `Typ` is expected, as in
   `walk(node.base)`.
+- Numbers, runes and booleans take their own size in arrays, as in V and C. `&a[i]` and `a.data`
+  (nil for an array without elements) therefore work with C functions, `vmemcpy` and pointer
+  indexing. Other elements still take eight bytes, and `a.data` of them can only be compared.
+- `a.element_size`, `a.push_many(ptr, n)` for any numeric element, `voidptr` arguments for `&T`
+  parameters, and `usize` as a name of `uint`.
+- Any `#include <...>` of a system header is accepted; C functions take `0`, `c'..'` literals and
+  pointers of other number types.
+- `f(mut *p)` and `f(mut &x)`.
+- `vstring`, `vstring_with_len`, `vstring_literal` of `&u8`/`&char`, `arguments()`,
+  `string_from_wide`, `utf32_to_str_no_malloc`, `map_clone_sharing_keys`, `v_gettid`,
+  `vcurrent_hash`.
 - String methods such as `index_u8`, `index_after`, `contains_any`, `fields`, `split_any`,
   `split_once`, `repeat`, `replace_each`, `match_glob`, `title` and `is_int`, and `max_int`,
   `min_i32` and the other limits. They are V code in `cmd/tools/vgpu/builtin`, which is loaded
@@ -887,6 +929,12 @@ These additions take precedence over the limits named above.
   `hex2()` and `hex_full()`, and `u8` has `ascii_str()`.
 - Arrays have `trim()`, `drop()`, `delete_many()`, `pop_left()`, `grow_len()`, `push_many()` and
   `cap`, which is always the length. `vbytes()` copies bytes from an address.
+- `s#[a..b]` and `a#[a..b]`, with negative and out of range bounds.
+- The remaining string methods: `rsplit`, `rsplit_any`, `rsplit_nth`, `trim_indent`,
+  `strip_margin`, `camel_to_snake`, `snake_to_camel`, `expand_tabs`, `format`, `substr_ni`,
+  `substr_or`, `u8_array`, `is_hex`, `is_bin`, `is_oct`, `lfill`, `rfill`, `len_utf8` and others;
+  `sort_by_len()` and `sort_ignore_case()`; `repeat()`, `bytes()`, `length_in_bytes()` of runes.
+  They are in `builtin/text.v`.
 - `$if` knows every target, compiler and build flag of V, also around declarations of a file
   without a `module` line; `@BACKEND` is `metal`.
 - `@FN`, `@METHOD`, `@STRUCT`, `@MOD` (in the main module), `@LINE`, `@COLUMN`, `@OS`,
@@ -906,6 +954,19 @@ These additions take precedence over the limits named above.
 - Casts of integers to `voidptr` and of `bool` to numbers.
 - `mut static` variables with a literal value. Sends to channels in fields, elements and results.
 - `a, b := if c { x, y } else { z, w }`, also with `match`, statements and calls in the arms.
+- Structs that embed `Error` as `IError` values anywhere, and `IError(value)`.
+- Labels of loops with `break name` and `continue name`, and `goto` back to a label.
+- `value?` of an option in a variable.
+- A `mut` or `&` receiver and a `mut` parameter of a struct type can be returned, stored in a
+  field or appended to an array as a reference.
+- `mut a[i..j]` arguments for arrays of numbers, booleans, enums and strings. The callee gets a
+  copy whose elements go back after the call.
+- Plain `{ ... }` blocks, `$if 'a' == 'b'`, statements such as `f().g()!`, a `return` after
+  `exit()`, and calls with several results in an `or` block.
+- `?bool`, static references, `.5` literals, and `sort_with_compare()` with functions that take
+  references to numbers.
+- `f(a: 1)` for a last parameter of any struct type, with a field per line, `mut []T{}` arguments,
+  `*(p + n) = x`, channels compared with `==`, and pointers compared with `0`.
 
 ## Execution
 

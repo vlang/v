@@ -1,0 +1,178 @@
+12 10 64: 12 12
+12 0 64: 12 12
+12 16 8: 18 18
+12 0 0: 12 12
+common_parse_uint: syntax error 0x1F
+common_parse_uint: syntax error 0x1F
+0x1F 10 64: 7 8
+0x1F 0 64: 31 31
+common_parse_uint: syntax error 0x1F
+common_parse_uint: syntax error 0x1F
+0x1F 16 8: 7 8
+0x1F 0 0: 31 31
+common_parse_uint: syntax error -5
+-5 10 64: 7 -5
+common_parse_uint: syntax error -5
+-5 0 64: 7 -5
+common_parse_uint: syntax error -5
+-5 16 8: 7 -5
+common_parse_uint: syntax error -5
+-5 0 0: 7 -5
+common_parse_uint: syntax error +7
++7 10 64: 7 7
+common_parse_uint: syntax error +7
++7 0 64: 7 7
+common_parse_uint: syntax error +7
++7 16 8: 7 7
+common_parse_uint: syntax error +7
++7 0 0: 7 7
+common_parse_uint: syntax error 0b101
+common_parse_uint: syntax error 0b101
+0b101 10 64: 7 8
+0b101 0 64: 5 5
+common_parse_uint: integer overflow 0b101
+common_parse_uint: integer overflow 0b101
+0b101 16 8: 7 8
+0b101 0 0: 5 5
+017 10 64: 17 17
+017 0 64: 15 15
+017 16 8: 23 23
+017 0 0: 15 15
+common_parse_uint: syntax error 1_000
+common_parse_uint: syntax error 1_000
+1_000 10 64: 7 8
+1_000 0 64: 1000 1000
+common_parse_uint: integer overflow 1_000
+common_parse_uint: integer overflow 1_000
+1_000 16 8: 7 8
+1_000 0 0: 1000 1000
+common_parse_uint: syntax error _1
+common_parse_uint: syntax error _1
+_1 10 64: 7 8
+common_parse_uint: syntax error _1
+common_parse_uint: syntax error _1
+_1 0 64: 7 8
+common_parse_uint: syntax error _1
+common_parse_uint: syntax error _1
+_1 16 8: 7 8
+common_parse_uint: syntax error _1
+common_parse_uint: syntax error _1
+_1 0 0: 7 8
+common_parse_uint: syntax error 
+common_parse_int: syntax error 
+ 10 64: 7 8
+common_parse_uint: syntax error 
+common_parse_int: syntax error 
+ 0 64: 7 8
+common_parse_uint: syntax error 
+common_parse_int: syntax error 
+ 16 8: 7 8
+common_parse_uint: syntax error 
+common_parse_int: syntax error 
+ 0 0: 7 8
+common_parse_uint: syntax error zz
+common_parse_uint: syntax error zz
+zz 10 64: 7 8
+common_parse_uint: syntax error zz
+common_parse_uint: syntax error zz
+zz 0 64: 7 8
+common_parse_uint: syntax error zz
+common_parse_uint: syntax error zz
+zz 16 8: 7 8
+common_parse_uint: syntax error zz
+common_parse_uint: syntax error zz
+zz 0 0: 7 8
+300 10 64: 300 300
+300 0 64: 300 300
+common_parse_uint: integer overflow 300
+common_parse_uint: integer overflow 300
+300 16 8: 7 8
+300 0 0: 300 300
+18446744073709551615 10 64: 18446744073709551615 9223372036854775807
+18446744073709551615 0 64: 18446744073709551615 9223372036854775807
+common_parse_uint: integer overflow 18446744073709551615
+common_parse_uint: integer overflow 18446744073709551615
+18446744073709551615 16 8: 7 8
+18446744073709551615 0 0: 18446744073709551615 9223372036854775807
+common_parse_uint: integer overflow 18446744073709551616
+common_parse_uint: integer overflow 18446744073709551616
+18446744073709551616 10 64: 7 8
+common_parse_uint: integer overflow 18446744073709551616
+common_parse_uint: integer overflow 18446744073709551616
+18446744073709551616 0 64: 7 8
+common_parse_uint: integer overflow 18446744073709551616
+common_parse_uint: integer overflow 18446744073709551616
+18446744073709551616 16 8: 7 8
+common_parse_uint: integer overflow 18446744073709551616
+common_parse_uint: integer overflow 18446744073709551616
+18446744073709551616 0 0: 7 8
+9223372036854775808 10 64: 9223372036854775808 9223372036854775807
+9223372036854775808 0 64: 9223372036854775808 9223372036854775807
+common_parse_uint: integer overflow 9223372036854775808
+common_parse_uint: integer overflow 9223372036854775808
+9223372036854775808 16 8: 7 8
+9223372036854775808 0 0: 9223372036854775808 9223372036854775807
+common_parse_uint: syntax error -9223372036854775808
+-9223372036854775808 10 64: 7 -9223372036854775808
+common_parse_uint: syntax error -9223372036854775808
+-9223372036854775808 0 64: 7 -9223372036854775808
+common_parse_uint: syntax error -9223372036854775808
+common_parse_uint: integer overflow 9223372036854775808
+-9223372036854775808 16 8: 7 8
+common_parse_uint: syntax error -9223372036854775808
+-9223372036854775808 0 0: 7 -9223372036854775808
+common_parse_uint: syntax error 0x_f
+common_parse_uint: syntax error 0x_f
+0x_f 10 64: 7 8
+0x_f 0 64: 15 15
+common_parse_uint: syntax error 0x_f
+common_parse_uint: syntax error 0x_f
+0x_f 16 8: 7 8
+0x_f 0 0: 15 15
+common_parse_uint: syntax error 12a
+common_parse_uint: syntax error 12a
+12a 10 64: 7 8
+common_parse_uint: syntax error 12a
+common_parse_uint: syntax error 12a
+12a 0 64: 7 8
+common_parse_uint: integer overflow 12a
+common_parse_uint: integer overflow 12a
+12a 16 8: 7 8
+common_parse_uint: syntax error 12a
+common_parse_uint: syntax error 12a
+12a 0 0: 7 8
+common_parse_uint: wrong bit size 65 for 5
+common_parse_uint: wrong bit size 65 for 5
+5 10 65: 7 8
+1.5: 1.5 1.5
+0.1: 0.1 0.1
+-2.25e3: -2250.0 -2250.0
+1e22: 1e+22 1e+22
+1e23: 1e+23 1e+23
+123456789012345678901234567890: 1.2345678901234568e+29 1.2345679e+29
+4.9e-324: 5e-324 0.0
+2e-324: 0.0 0.0
+2.4703282292062328e-324: 5e-324 0.0
+1.7976931348623157e308: 1.7976931348623157e+308 +inf
+1.7976931348623159e308: +inf +inf
+1e400: +inf +inf
+-1e-400: -0.0 -0.0
+inf: +inf +inf
+-inf: -inf -inf
+nan: nan nan
+12abc: 12.0 12.0
+abc: 0.0 0.0
+.5: 0.5 0.5
+5.: 5.0 5.0
+1e: 0.0 0.0
+1_0.5: 10.5 10.5
+9007199254740993: 9.007199254740992e+15 9.007199e+15
+9007199254740993.0000001: 9.007199254740994e+15 9.007199e+15
+0.3: 0.3 0.3
+2.2250738585072011e-308: 2.225073858507201e-308 0.0
+8.5: 8.5 8.5
+-0: -0.0 -0.0
++3.5: 3.5 3.5
+hel
+hellhell
+true

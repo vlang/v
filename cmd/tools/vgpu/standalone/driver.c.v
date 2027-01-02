@@ -24,7 +24,7 @@ fn C.exit(code int)
 
 fn compile_program(files int, rebuild int) int {
 	n := C.vg_source_size()
-	capacity := if n / 8 < 65536 { n / 8 + 1 } else { 65536 }
+	capacity := if n / 8 + 256 < 65536 { n / 8 + 256 } else { 65536 }
 	requested := n * 48 + 512
 	object_bytes := if requested < 268435456 { requested } else { 268435456 }
 	C.vg_buffer(0, n)
@@ -32,7 +32,7 @@ fn compile_program(files int, rebuild int) int {
 	C.vg_buffer(2, 32)
 	C.vg_buffer(3, n * 12)
 	C.vg_buffer(4, capacity * 64)
-	C.vg_buffer(5, n * 32)
+	C.vg_buffer(5, n * 32 + 2097152)
 	C.vg_buffer(6, object_bytes)
 	C.vg_state(4, files)
 	C.vg_state(5, capacity)
