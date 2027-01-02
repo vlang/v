@@ -6783,6 +6783,11 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_value(value flat.NodeId, l
 		return true
 	}
 	info := tc.ownership_prescan_call_info(*expr, local_types) or { return false }
+	// A recursive call returns what one of the function's other returns made, so it
+	// does not change the freshness proof (see ownership_return_storage).
+	if info.name == tc.ownership_state().cur_fn {
+		return true
+	}
 	decl_file := tc.fn_type_files[info.name] or { tc.cur_file }
 	return tc.ownership_state().fresh_array_returns['${info.name}\x01${decl_file}']
 }
@@ -8648,7 +8653,10 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 		// function whose every return is a new string or an owned value built from
 		// none of its arguments, or from copies of parts of them.
 		if info := tc.ownership_prescan_call_info(*node, local_types) {
-			if tc.ownership_builtin_fresh_copy_call_name(info.name)
+			// A recursive call returns what one of the function's other returns made,
+			// so it does not change the freshness proof (see ownership_return_storage).
+			if info.name == tc.ownership_state().cur_fn
+				|| tc.ownership_builtin_fresh_copy_call_name(info.name)
 				|| tc.ownership_state().fresh_string_returns[info.name]
 				|| tc.ownership_fn_returns_fresh_owned(info.name)
 				|| tc.ownership_call_result_copies_params(id, info.name) {
