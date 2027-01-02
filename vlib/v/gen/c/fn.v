@@ -6269,6 +6269,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.cur_concrete_optional_params.clear()
 	g.cur_mut_params.clear()
 	g.cur_mut_param_name_bits = 0
+	g.cur_first_mut_param_name = ''
 	g.cur_mut_pointer_params.clear()
 	g.cur_explicit_mut_pointer_params.clear()
 	g.cur_mut_param_owners.clear()
@@ -6299,7 +6300,8 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 				g.cur_param_type_values << parameter
 				g.cur_param_types[p.value] = parameter
 				g.cur_param_name_bits |= current_param_name_bit(p.value)
-				owner := g.tc.cur_scope.insert_with_owner_id(p.name_id(), p.value, param_type)
+				param_name_id := p.name_id()
+				owner := g.tc.cur_scope.insert_with_owner_id(param_name_id, p.value, param_type)
 				if indirect_value_parameter(param_type) {
 					g.declare_local_implicit_deref(owner, true)
 				}
@@ -6319,6 +6321,12 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 						}
 					}
 					g.cur_mut_param_owners[p.value] = owner
+					// A later parameter of the same name replaces the binding, as in the map.
+					if g.cur_first_mut_param_name.len == 0 || g.cur_first_mut_param_name == p.value {
+						g.cur_first_mut_param_name = p.value
+						g.cur_first_mut_param_id = param_name_id
+						g.cur_first_mut_param_owner = owner
+					}
 				}
 				if concrete_optional_params && type_is_optional_result(param_type) {
 					g.cur_concrete_optional_params[p.value] = true
@@ -7025,6 +7033,9 @@ fn (mut g FlatGen) gen_top_level_main(stmts []TopLevelStmt) {
 	old_param_type_values := g.cur_param_type_values
 	old_param_name_bits := g.cur_param_name_bits
 	old_mut_param_name_bits := g.cur_mut_param_name_bits
+	old_first_mut_param_name := g.cur_first_mut_param_name
+	old_first_mut_param_id := g.cur_first_mut_param_id
+	old_first_mut_param_owner := g.cur_first_mut_param_owner
 	mut old_param_types := g.cur_param_types.move()
 	mut old_concrete_optional_params := g.cur_concrete_optional_params.move()
 	mut old_mut_params := g.cur_mut_params.move()
@@ -7038,6 +7049,7 @@ fn (mut g FlatGen) gen_top_level_main(stmts []TopLevelStmt) {
 	g.cur_concrete_optional_params = map[string]bool{}
 	g.cur_mut_params = map[string]bool{}
 	g.cur_mut_param_name_bits = 0
+	g.cur_first_mut_param_name = ''
 	g.cur_mut_pointer_params = map[string]bool{}
 	g.cur_explicit_mut_pointer_params = map[string]bool{}
 	g.cur_mut_param_owners = map[string]types.ScopeBindingOwner{}
@@ -7101,6 +7113,9 @@ fn (mut g FlatGen) gen_top_level_main(stmts []TopLevelStmt) {
 	g.cur_concrete_optional_params = old_concrete_optional_params.move()
 	g.cur_mut_params = old_mut_params.move()
 	g.cur_mut_param_name_bits = old_mut_param_name_bits
+	g.cur_first_mut_param_name = old_first_mut_param_name
+	g.cur_first_mut_param_id = old_first_mut_param_id
+	g.cur_first_mut_param_owner = old_first_mut_param_owner
 	g.cur_mut_pointer_params = old_mut_pointer_params.move()
 	g.cur_explicit_mut_pointer_params = old_explicit_mut_pointer_params.move()
 	g.cur_mut_param_owners = old_mut_param_owners.move()
@@ -13332,11 +13347,31 @@ fn (g &FlatGen) mut_param_name_may_match(name string) bool {
 		|| g.cur_mut_param_name_bits & current_param_name_bit(name) != 0
 }
 
+// is_first_mut_param_name reports that `name` is the function's first mut
+// parameter. cur_mut_params and cur_mut_param_owners hold the binding kept in
+// cur_first_mut_param_owner for it, and cur_first_mut_param_id is the id of the
+// name: a method asks about its receiver far more often than about any other
+// name, and this answers without hashing the name three times.
+@[inline]
+fn (g &FlatGen) is_first_mut_param_name(name string) bool {
+	return name.len > 0 && g.cur_first_mut_param_name.len == name.len
+		&& g.cur_first_mut_param_name == name
+}
+
 // current_param_is_mut returns true when a current param originated from `mut name T`
 // and the identifier still resolves to that parameter (not a shadowing local).
 fn (g &FlatGen) current_param_is_mut(name string) bool {
 	if g.cur_mut_params.len == 0 || !g.mut_param_name_may_match(name) {
 		return false
+	}
+	if g.is_first_mut_param_name(name) {
+		if g.tc == unsafe { nil } || g.tc.cur_scope == unsafe { nil } {
+			return false
+		}
+		if g.cur_first_mut_param_owner.belongs_to_scope(g.tc.cur_scope) {
+			return true
+		}
+		return g.tc.cur_scope.nearest_binding_owned_by_id(g.cur_first_mut_param_id, g.cur_first_mut_param_owner)
 	}
 	if !(g.cur_mut_params[name] or { false }) {
 		return false
@@ -13358,6 +13393,15 @@ fn (g &FlatGen) current_param_is_mut_pointer(name string) bool {
 fn (g &FlatGen) current_mut_param_binding_is_shadowed(name string) bool {
 	if g.cur_mut_params.len == 0 || !g.mut_param_name_may_match(name) {
 		return false
+	}
+	if g.is_first_mut_param_name(name) {
+		if g.tc == unsafe { nil } || g.tc.cur_scope == unsafe { nil } {
+			return false
+		}
+		if g.cur_first_mut_param_owner.belongs_to_scope(g.tc.cur_scope) {
+			return false
+		}
+		return !g.tc.cur_scope.nearest_binding_owned_by_id(g.cur_first_mut_param_id, g.cur_first_mut_param_owner)
 	}
 	if !(g.cur_mut_params[name] or { false }) {
 		return false
