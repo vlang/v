@@ -31029,22 +31029,25 @@ fn (t &Transformer) multi_match_smartcast_decl_type(node Node) ?u32 {
 fn (t &Transformer) sum_constructor_call_type(node Node) u32 {
 	if !is_call(node) { return 0 }
 	callee := t.first_child_node(node)
-	mut name := ''
-	if callee.kind == .ident {
-		name = callee.value_text()
-	} else if is_selector(callee) {
-		base := t.first_child_node(callee)
-		if base.kind == .ident && base.value_text().len > 0 {
-			name = '${base.value_text()}.${callee.value_text()}'
-		}
-	}
-	if name == '' { return 0 }
-	if callee.kind == .ident && callee.value_text().contains(']')
-		&& !trimmed_transform_text(callee.value_text()).ends_with(']') {
-		return 0
-	}
-	short_name := short_name_view(name)
+	callee_is_ident := callee.kind == .ident
+	if !callee_is_ident && !is_selector(callee) { return 0 }
+	// A constructor is spelled with the capitalized name of its sum type, which is
+	// the last part of the callee. Test it before spelling the qualified name.
+	callee_text := callee.value_text()
+	short_name := short_name_view(callee_text)
 	if short_name.len == 0 || short_name[0] < `A` || short_name[0] > `Z` { return 0 }
+	mut name := callee_text
+	if callee_is_ident {
+		if callee_text.contains(']') && !trimmed_transform_text(callee_text).ends_with(']') {
+			return 0
+		}
+	} else {
+		base := t.first_child_node(callee)
+		if base.kind != .ident { return 0 }
+		base_text := base.value_text()
+		if base_text.len == 0 { return 0 }
+		name = '${base_text}.${callee_text}'
+	}
 	if node.call_type_args().len > 0 {
 		mut parts := [source_type_id(name)]
 		parts << node.call_type_args()
