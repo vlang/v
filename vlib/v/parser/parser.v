@@ -16898,11 +16898,8 @@ fn (mut p Parser) fixed_array_size_text(size_node flat.NodeId, size_start int, s
 			return '${base}.${node.value_text()}'
 		}
 	}
-	if node.kind == .paren && node.value_text() == '__v_comptime_d' && node.children_count > 0 {
-		resolved := p.a.child_node(&node, 0)
-		if resolved.kind == .int_literal && resolved.value.len > 0 {
-			return resolved.value
-		}
+	if resolved := p.fixed_array_comptime_d_int(&node) {
+		return resolved
 	}
 	if size_start >= 0 && size_end > size_start && size_end <= p.s.src.len {
 		// Comptime replacement nodes can have no span. Keep their original bound
@@ -16919,7 +16916,9 @@ fn (mut p Parser) fixed_array_size_text(size_node flat.NodeId, size_start int, s
 		mut copied := size_start
 		for selector in p.fixed_array_size_selectors(size_node) {
 			pos := p.a.nodes[int(selector)].pos
-			name := p.fixed_array_const_name(p.a.node(selector)) or { continue }
+			name := p.fixed_array_comptime_d_int(p.a.node(selector)) or {
+				p.fixed_array_const_name(p.a.node(selector)) or { continue }
+			}
 			if pos.offset < copied || pos.end > end || p.s.src[pos.offset..pos.end] == name {
 				continue
 			}
@@ -16931,15 +16930,33 @@ fn (mut p Parser) fixed_array_size_text(size_node flat.NodeId, size_start int, s
 	return node.value_text()
 }
 
-// fixed_array_size_selectors returns the names like `mod.name` in a size expression in source
-// order. The later passes read the size from its text, so a spelling such as `(mod).name + 1`,
-// whose parentheses are not in the tree, must have the text `mod.name + 1`.
+fn (p &Parser) fixed_array_comptime_d_int(node &flat.Node) ?string {
+	if node.kind == .paren && node.value_text() == '__v_comptime_d' && node.children_count > 0 {
+		resolved := p.a.child_node(node, 0)
+		if resolved.kind == .int_literal && resolved.value.len > 0 {
+			return resolved.value
+		}
+		if resolved.kind == .prefix && resolved.op in [.minus, .plus] && resolved.children_count == 1 {
+			operand := p.a.child_node(resolved, 0)
+			if operand.kind == .int_literal && operand.value.len > 0 {
+				return if resolved.op == .minus { '-${operand.value}' } else { operand.value }
+			}
+		}
+	}
+	return none
+}
+
+// fixed_array_size_selectors returns the names like `mod.name` (and resolved `$d(...)`
+// integer nodes) in a size expression in source order. The later passes read the size
+// from its text, so a spelling such as `(mod).name + 1` or `$d('n', 4) + 1` gets
+// rewritten to `mod.name + 1` or `4 + 1`.
 fn (p &Parser) fixed_array_size_selectors(id flat.NodeId) []flat.NodeId {
 	if int(id) < 0 {
 		return []
 	}
 	node := p.a.node(id)
-	if node.kind == .selector && p.fixed_array_const_name(node) != none {
+	if (node.kind == .selector && p.fixed_array_const_name(node) != none)
+		|| p.fixed_array_comptime_d_int(node) != none {
 		return [id]
 	}
 	mut selectors := []flat.NodeId{}

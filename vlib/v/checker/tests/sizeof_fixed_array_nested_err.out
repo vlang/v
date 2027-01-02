@@ -1,0 +1,104 @@
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:2:17: error: fixed size cannot be zero or negative (fixed_size: -1)
+    1 | fn generic_bad[T]() u32 {
+    2 |     return sizeof([-1]T)
+      |                    ~~
+    3 | }
+    4 |
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:6:21: error: fixed size cannot be zero or negative (fixed_size: -1)
+    4 | 
+    5 | fn main() {
+    6 |     println(sizeof([2][-1]u8))
+      |                        ~~
+    7 |     println(sizeof([2][`a`]u8))
+    8 |     println(sizeof(&[-1]u8))
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:7:21: error: non-constant array bound ``a``
+    5 | fn main() {
+    6 |     println(sizeof([2][-1]u8))
+    7 |     println(sizeof([2][`a`]u8))
+      |                        ~~~
+    8 |     println(sizeof(&[-1]u8))
+    9 |     println(sizeof([][-1]u8))
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:7:21: error: fixed size cannot be zero or negative (fixed_size: 0)
+    5 | fn main() {
+    6 |     println(sizeof([2][-1]u8))
+    7 |     println(sizeof([2][`a`]u8))
+      |                        ~~~
+    8 |     println(sizeof(&[-1]u8))
+    9 |     println(sizeof([][-1]u8))
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:8:19: error: fixed size cannot be zero or negative (fixed_size: -1)
+    6 |     println(sizeof([2][-1]u8))
+    7 |     println(sizeof([2][`a`]u8))
+    8 |     println(sizeof(&[-1]u8))
+      |                      ~~
+    9 |     println(sizeof([][-1]u8))
+   10 |     println(sizeof(map[string][-1]u8))
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:9:20: error: fixed size cannot be zero or negative (fixed_size: -1)
+    7 |     println(sizeof([2][`a`]u8))
+    8 |     println(sizeof(&[-1]u8))
+    9 |     println(sizeof([][-1]u8))
+      |                       ~~
+   10 |     println(sizeof(map[string][-1]u8))
+   11 |     println(sizeof(fn ([-1]u8) int))
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:10:29: error: fixed size cannot be zero or negative (fixed_size: -1)
+    8 |     println(sizeof(&[-1]u8))
+    9 |     println(sizeof([][-1]u8))
+   10 |     println(sizeof(map[string][-1]u8))
+      |                                ~~
+   11 |     println(sizeof(fn ([-1]u8) int))
+   12 |     println(sizeof[[`a`]u8]())
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:11:22: error: fixed size cannot be zero or negative (fixed_size: -1)
+    9 |     println(sizeof([][-1]u8))
+   10 |     println(sizeof(map[string][-1]u8))
+   11 |     println(sizeof(fn ([-1]u8) int))
+      |                         ~~
+   12 |     println(sizeof[[`a`]u8]())
+   13 |     println(sizeof[[-1]u8]())
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:12:18: error: non-constant array bound ``a``
+   10 |     println(sizeof(map[string][-1]u8))
+   11 |     println(sizeof(fn ([-1]u8) int))
+   12 |     println(sizeof[[`a`]u8]())
+      |                     ~~~
+   13 |     println(sizeof[[-1]u8]())
+   14 |     println(sizeof([sizeof([-1]u8)]u8))
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:12:18: error: fixed size cannot be zero or negative (fixed_size: 0)
+   10 |     println(sizeof(map[string][-1]u8))
+   11 |     println(sizeof(fn ([-1]u8) int))
+   12 |     println(sizeof[[`a`]u8]())
+      |                     ~~~
+   13 |     println(sizeof[[-1]u8]())
+   14 |     println(sizeof([sizeof([-1]u8)]u8))
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:13:18: error: fixed size cannot be zero or negative (fixed_size: -1)
+   11 |     println(sizeof(fn ([-1]u8) int))
+   12 |     println(sizeof[[`a`]u8]())
+   13 |     println(sizeof[[-1]u8]())
+      |                     ~~
+   14 |     println(sizeof([sizeof([-1]u8)]u8))
+   15 |     println(sizeof([2][-1]u8{}))
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:14:26: error: fixed size cannot be zero or negative (fixed_size: -1)
+   12 |     println(sizeof[[`a`]u8]())
+   13 |     println(sizeof[[-1]u8]())
+   14 |     println(sizeof([sizeof([-1]u8)]u8))
+      |                             ~~
+   15 |     println(sizeof([2][-1]u8{}))
+   16 |     println(isreftype([-1]u8))
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:15:21: error: fixed size cannot be zero or negative (fixed_size: -1)
+   13 |     println(sizeof[[-1]u8]())
+   14 |     println(sizeof([sizeof([-1]u8)]u8))
+   15 |     println(sizeof([2][-1]u8{}))
+      |                        ~~
+   16 |     println(isreftype([-1]u8))
+   17 |     println(typeof[[-1]u8]().name)
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:16:21: error: fixed size cannot be zero or negative (fixed_size: -1)
+   14 |     println(sizeof([sizeof([-1]u8)]u8))
+   15 |     println(sizeof([2][-1]u8{}))
+   16 |     println(isreftype([-1]u8))
+      |                        ~~
+   17 |     println(typeof[[-1]u8]().name)
+   18 |     println(generic_bad[u8]())
+vlib/v/checker/tests/sizeof_fixed_array_nested_err.vv:17:18: error: fixed size cannot be zero or negative (fixed_size: -1)
+   15 |     println(sizeof([2][-1]u8{}))
+   16 |     println(isreftype([-1]u8))
+   17 |     println(typeof[[-1]u8]().name)
+      |                     ~~
+   18 |     println(generic_bad[u8]())
+   19 | }

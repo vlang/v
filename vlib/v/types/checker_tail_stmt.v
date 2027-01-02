@@ -13008,10 +13008,37 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 }
 
 fn (tc &TypeChecker) const_sizeof_type_value(type_name_id u32) ?int {
-	typ := unalias_type(tc.parse_type(type_name_id))
-	if typ is ArrayFixed && typ.is_packed { return typ.packed_bytes() }
-	if typ is Primitive && typ.size > 0 {
-		return typ.storage_bytes()
+	return tc.const_sizeof_parsed_type(unalias_type(tc.parse_type(type_name_id)))
+}
+
+fn (tc &TypeChecker) const_sizeof_parsed_type(typ &Type) ?int {
+	if typ is ArrayFixed {
+		if typ.is_packed {
+			return typ.packed_bytes()
+		}
+		elem_size := tc.const_sizeof_parsed_type(unalias_type(typ.elem_type))?
+		arr_len := if typ.len > 0 {
+			typ.len
+		} else if typ.len_expr.len > 0 {
+			tc.const_int_value(typ.len_expr, []string{})?
+		} else {
+			return none
+		}
+		if arr_len <= 0 {
+			return none
+		}
+		return arr_len * elem_size
+	}
+	if typ is Primitive {
+		if typ.size > 0 {
+			return typ.storage_bytes()
+		}
+		if typ.props.has(.integer) {
+			return platform_int_bits() / 8
+		}
+		if typ.props.has(.boolean) {
+			return 1
+		}
 	}
 	if typ is Char {
 		return 1
@@ -13019,8 +13046,8 @@ fn (tc &TypeChecker) const_sizeof_type_value(type_name_id u32) ?int {
 	if typ is Rune {
 		return 4
 	}
-	if typ is ISize || typ is USize {
-		return 8
+	if typ is ISize || typ is USize || typ is Pointer {
+		return platform_int_bits() / 8
 	}
 	return none
 }

@@ -16700,6 +16700,10 @@ fn (mut tc TypeChecker) check_decl_type_strings(node_id flat.NodeId, node flat.N
 			|| tc.unmentioned_generic_names_in_type(node.typ, generic_param_id_set(generic_param_ids(node.generic_params()))).len == 0) {
 			tc.check_type_string_for_unsupported_generics(node.typ, node_id, generic_params)
 		}
+		if node.kind in [.type_decl, .fn_decl] && node.typ != 0 {
+			tc.check_type_fixed_array_bounds_in_decl(node_id, node, node.typ, generic_params,
+				tc.node_is_from_translated_file(node))
+		}
 	}
 	mut explicit_decl_params := map[u32]bool{}
 	if decl_generic_mentions_error {
@@ -16754,8 +16758,21 @@ fn (mut tc TypeChecker) check_decl_type_strings(node_id flat.NodeId, node flat.N
 				}
 			}
 		}
+		if child.kind == .param && child.typ != 0 && node.kind == .fn_decl {
+			tc.check_type_fixed_array_bounds_in_decl(child_id, child, child.typ, generic_params,
+				tc.node_is_from_translated_file(node))
+		}
+		if node.kind == .global_decl && child.kind == .field_decl && child.typ != 0 {
+			tc.check_type_fixed_array_bounds_in_decl(child_id, child, child.typ, generic_params, true)
+		}
+		if node.kind == .interface_decl && child.kind == .interface_field && child.typ != 0 {
+			tc.check_type_fixed_array_bounds_in_decl(child_id, child, child.typ, generic_params,
+				tc.node_is_from_translated_file(node))
+		}
 		if node.kind == .type_decl && child.source_value_id() != 0 {
 			tc.check_type_string_for_unsupported_generics(child.source_value_id(), child_id, generic_params)
+			tc.check_type_fixed_array_bounds_in_decl(child_id, child, child.source_value_id(),
+				generic_params, tc.node_is_from_translated_file(node))
 		}
 		for grandchild_id in tc.a.children_of(&child) {
 			if int(grandchild_id) < 0 {
@@ -16770,6 +16787,10 @@ fn (mut tc TypeChecker) check_decl_type_strings(node_id flat.NodeId, node flat.N
 			if !decl_generic_mentions_error
 				|| tc.unmentioned_generic_names_in_type(grandchild.typ, explicit_decl_params).len == 0 {
 				tc.check_type_string_for_unsupported_generics(grandchild.typ, grandchild_id, generic_params)
+			}
+			if node.kind == .interface_decl && grandchild.kind == .param && grandchild.typ != 0 {
+				tc.check_type_fixed_array_bounds_in_decl(grandchild_id, *grandchild, grandchild.typ,
+					generic_params, tc.node_is_from_translated_file(node))
 			}
 		}
 	}
@@ -20821,29 +20842,8 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		field := tc.child_of_kind(&node, i, .field_decl) or { continue }
 		field_type_id := if field.typ != 0 { field.typ } else { field.source_value_id() }
 		field_type_text := flat.source_type_name(field_type_id)
-		clean_field_type_id := trimmed_source_type_id(field_type_id)
-		mut dimension := clean_field_type_id
-		for flat.source_type_shape(dimension).has(.leading_bracket) {
-			syntax := flat.source_type_syntax(dimension)
-			if !syntax.bracket_closed() {
-				break
-			}
-			bound_id := syntax.bracket_inner()
-			if bound_id != 0 {
-				bound := flat.source_type_syntax(bound_id)
-				if dimension == clean_field_type_id && bound.dollar_prefix() && !bound.define_prefix() {
-					tc.record_error_at(.assignment_mismatch, 'only \$d() is supported as fixed array size quantifier at compile time', field_id, tc.fixed_array_bound_pos(*field, flat.source_type_name(bound_id)))
-					break
-				} else if bound.named_type() {
-					name := flat.source_type_name(bound_id)
-					if message := tc.fixed_array_bound_type_diagnostic(name, bound_id) {
-						tc.record_error_at(.assignment_mismatch, message, field_id, tc.struct_array_bound_pos(field.pos, name))
-						break
-					}
-				}
-			}
-			dimension = syntax.bracket_suffix()
-		}
+		tc.check_type_fixed_array_bounds_in_decl(field_id, *field, field_type_id,
+			generic_param_id_set(tc.fn_context.generic_params), true)
 		field_type_raw := tc.parse_type(field_type_id)
 		field_type := unalias_type(field_type_raw)
 		if flat.source_type_shape(field_type_id).has(.option_type) {

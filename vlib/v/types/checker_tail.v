@@ -5799,7 +5799,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if arg_id := tc.unary_builtin_arg(node, '__v_isreftype') {
-		tc.check_isreftype_arg(arg_id)
+		tc.check_isreftype_arg(id, node, arg_id)
 		tc.remember_expr_type(id, builtin_bool_type)
 		return
 	}
@@ -7836,10 +7836,13 @@ fn (tc &TypeChecker) unary_builtin_arg(node flat.Node, name string) ?flat.NodeId
 	return none
 }
 
-fn (mut tc TypeChecker) check_isreftype_arg(arg_id flat.NodeId) {
+fn (mut tc TypeChecker) check_isreftype_arg(call_id flat.NodeId, call_node flat.Node, arg_id flat.NodeId) {
 	arg := *(tc.checked_node(arg_id) or { return })
 	if arg.kind == .sizeof_expr {
 		tc.check_isreftype_type_arg(arg.source_value_id(), arg_id)
+		if arg.source_value_id() != 0 {
+			tc.check_type_fixed_array_bounds(call_id, call_node, arg.source_value_id())
+		}
 		return
 	}
 	if arg.kind == .ident && (is_builtin_type_name(arg.value_text()) || (arg.value_text().len > 0

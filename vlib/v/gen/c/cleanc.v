@@ -18272,7 +18272,7 @@ fn (mut g FlatGen) fixed_array_len_raw(raw_len string, fallback int) string {
 	}
 	// A type spelling inside sizeof is V syntax, not C: translate it before the
 	// digit-leading shortcut below hands the raw text to the C compiler.
-	if raw_len.contains('sizeof') {
+	if raw_len.contains('sizeof') || raw_len.contains('C.') {
 		if expr := g.fixed_array_len_c_expr(raw_len) {
 			return expr
 		}
@@ -18336,6 +18336,11 @@ fn (mut g FlatGen) fixed_array_len_c_expr(raw_len string) ?string {
 					changed = true
 					continue
 				}
+			}
+			if ident.starts_with('C.') && ident.len > 2 {
+				out.write_string(ident[2..])
+				changed = true
+				continue
 			}
 			const_name := g.fixed_array_len_const_name(ident)
 			if const_name.len > 0 {

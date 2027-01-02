@@ -1,0 +1,30 @@
+struct BadField {
+	a [-1]u8
+	b [`a`]u8
+}
+
+type BadAlias1 = [-1]u8
+type BadAlias2 = [`a`]u8
+
+fn bad_param(x [-1]u8) {
+	_ = x
+}
+
+fn get_dyn_len() int {
+	return 4
+}
+
+const dyn_len = get_dyn_len()
+
+fn main() {
+	println(sizeof([sizeof(int) - sizeof(int)]u8))
+	println(sizeof([sizeof(i64) - 100]u8))
+	println(sizeof([sizeof([4]u8) - 10]u8))
+	println(sizeof([sizeof(BadUnknownType)]u8))
+	println(sizeof([$d('neg_d', -1)]u8))
+	println(sizeof([$d('zero_d', 0)]u8))
+	println(sizeof([dyn_len]u8))
+	println(sizeof(BadField))
+	println(sizeof(BadAlias1))
+	println(sizeof(BadAlias2))
+}
