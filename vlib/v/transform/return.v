@@ -1287,7 +1287,8 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 	match_expr := t.checked_node(match_expr_id) or { return none }
 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
 		.char_literal]
-	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
+	subject_is_fresh := needs_temp && t.match_subject_is_fresh(match_expr_id)
+	mut subject_drop := flat.empty_node
 
 	mut result := []NodeId{}
 	mut actual_expr_id := flat.empty_node
@@ -1295,11 +1296,17 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 		tmp_name := t.new_temp('match')
 		match_type := t.node_type(match_expr_id)
 
-		new_expr := t.transform_expr(match_expr_id)
+		new_expr := if projection := t.materialize_match_subject_projection(match_expr_id, subject_is_fresh) {
+			subject_drop = projection.owner
+			projection.value
+		} else {
+			t.transform_expr(match_expr_id)
+		}
 		t.drain_pending(mut result)
 		result << t.make_decl_assign_typed(tmp_name, new_expr, match_type)
 		actual_expr_id = t.make_ident(tmp_name)
 		t.annotate(actual_expr_id, match_type)
+		if subject_is_fresh { subject_drop = actual_expr_id }
 		t.set_var_type(tmp_name, match_type)
 	} else if t.match_retests_smartcast_subject(val, match_expr_id) {
 		// The branches test the type of the value again, so they need the declared

@@ -139,6 +139,11 @@ fn kept_field(n int) {
 	assert log.last == 'mmm'
 	assert y.a == 'kept'
 	assert y.b == 'nnn'
+	// V does not free a reference, so this function frees the log and the string it keeps.
+	unsafe {
+		log.last.free()
+		free(log)
+	}
 }
 
 fn cloned_field(n int) {
@@ -306,7 +311,7 @@ fn test_autofree_releases_replaced_fields_of_moved_struct_update_bases() {
 			'same':        3
 			'swapped':     4
 			'aliased':     3
-			'kept':        2
+			'kept':        4
 			'cloned':      3
 			'ordered':     4
 			'conditional': 3
