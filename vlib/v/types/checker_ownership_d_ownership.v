@@ -21592,10 +21592,12 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 			return true
 		}
 		// The function frees the whole local after the branches, also in the branches that do
-		// not yield its field, so `return if c { b.f } else { x }` gives a copy of the field.
+		// not yield its field, so `return if c { b.f } else { x }` gives a copy of the field. So does
+		// `return b.f or { x }`, unless an earlier slot of the return keeps `&b`: that is an error.
 		if tc.autofree_mode && node.kind == .selector
 			&& name.all_before('.') in tc.ownership_state().owned_vars
-			&& tc.ownership_value_is_in_branch(id)
+			&& (tc.ownership_value_is_in_branch(id) || (tc.ownership_value_is_in_or(id)
+				&& !tc.ownership_return_slot_borrows(pos, name)))
 			&& !tc.ownership_projection_reads_through_pointer(id)
 			&& tc.ownership_projection_has_implicit_drops(id)
 			&& tc.ownership_autofree_clone_branch_name(expr_id, id, source_type) {
@@ -21773,6 +21775,56 @@ fn (tc &TypeChecker) ownership_type_has_uncloned_drop(typ Type) bool {
 	}
 	mut drop_seen := map[u32]bool{}
 	return tc.ownership_type_drop_without_clone(typ, mut drop_seen) != none
+}
+
+// ownership_clone_returned_or_projection copies the value of `return (b.f or { x }).g`, which is
+// slot `slot_idx` of the return, if the function frees the local `b`.
+fn (mut tc TypeChecker) ownership_clone_returned_or_projection(id flat.NodeId, slot_idx int) {
+	if !tc.autofree_mode || tc.ownership_cur_fn_is_manualfree() { return }
+	clean_id := tc.ownership_unwrap_expr(id)
+	mut cur := clean_id
+	for tc.valid_node_id(cur) && tc.a.node(cur).kind == .selector
+		&& tc.a.node(cur).children_count > 0 {
+		cur = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(cur), 0))
+	}
+	if cur == clean_id || !tc.valid_node_id(cur) || tc.a.node(cur).kind != .or_expr { return }
+	source_id := tc.ownership_unwrap_expr(tc.a.child(tc.a.node(cur), 0))
+	name := tc.ownership_expr_ident_name(source_id)
+	mut st := tc.ownership_state()
+	if !tc.valid_node_id(source_id) || tc.a.node(source_id).kind != .selector
+		|| name.all_before('.') !in st.owned_vars {
+		return
+	}
+	typ := tc.resolve_type(clean_id)
+	if !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_borrowed_copy_missing_clone(clean_id, typ) != none {
+		return
+	}
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	st.mark_fn_return_owned(st.cur_fn)
+	tc.ownership_add_fn_return_slot(st.cur_fn, slot_idx)
+}
+
+// ownership_value_is_in_or is true for `x` and `y` in `x or { y }`.
+fn (tc &TypeChecker) ownership_value_is_in_or(id flat.NodeId) bool {
+	mut cur := tc.direct_parent_id(id)
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .or_expr { return true }
+		if node.kind !in [.paren, .block, .expr_stmt] { return false }
+		cur = tc.direct_parent_id(cur)
+	}
+	return false
+}
+
+// ownership_return_slot_borrows reports whether `name` is borrowed in a return `return_id` that has
+// several slots, as `b.f` is after the first slot of `return Sum(Node{ next: &b }), b.f or { x }`.
+fn (mut tc TypeChecker) ownership_return_slot_borrows(return_id flat.NodeId, name string) bool {
+	if !tc.valid_node_id(return_id) { return false }
+	ret := tc.a.node(return_id)
+	return ret.kind == .return_stmt && ret.children_count > 1
+		&& tc.ownership_borrow_conflict(name, return_id) != none
 }
 
 // ownership_conditional_yields_name reports whether every branch of the `if`, `match` or
@@ -23258,8 +23310,10 @@ fn (mut tc TypeChecker) ownership_returns_mut_optional_guard_ref(expr_id flat.No
 
 // ownership_move_returned_literal_address_locals moves each owned local whose address is
 // taken in a returned literal or pointer cast into the return, as `return &e` does.
-// Under -autofree the result points to the local's heap storage.
-fn (mut tc TypeChecker) ownership_move_returned_literal_address_locals(expr_id flat.NodeId, pos flat.NodeId) {
+// Under -autofree the result points to the local's heap storage. A local in a sum (`in_sum`) that
+// another slot of the return uses too does not move, so that `return Sum(Node{ next: &e }), e`
+// stays an error.
+fn (mut tc TypeChecker) ownership_move_returned_literal_address_locals(expr_id flat.NodeId, pos flat.NodeId, in_sum bool) {
 	if !tc.autofree_mode || !tc.valid_node_id(expr_id) {
 		return
 	}
@@ -23274,25 +23328,41 @@ fn (mut tc TypeChecker) ownership_move_returned_literal_address_locals(expr_id f
 			child := tc.a.nodes[int(child_id)]
 			if child.kind == .ident {
 				mut st := tc.ownership_state()
-				if child.value in st.owned_vars {
+				if child.value in st.owned_vars
+					&& !(in_sum && tc.ownership_return_slots_share_name(pos, child.value)) {
 					tc.ownership_move_var(child.value, st.cur_fn, pos, true, st.cur_fn, false)
 				}
 				return
 			}
-			tc.ownership_move_returned_literal_address_locals(child_id, pos)
+			tc.ownership_move_returned_literal_address_locals(child_id, pos, in_sum)
 		}
 		.cast_expr {
-			if node.children_count == 1 && unalias_type(tc.parse_type(node.source_value_id())) is Pointer {
-				tc.ownership_move_returned_literal_address_locals(tc.a.child(&node, 0), pos)
+			if node.children_count != 1 { return }
+			target := unalias_type(tc.parse_type(node.source_value_id()))
+			// `return Sum(Node{ next: &e })` keeps the address like `return Node{ next: &e }`.
+			if target is Pointer || (target is SumType
+				&& unalias_type(tc.resolve_type(tc.a.child(&node, 0))) !is Pointer) {
+				tc.ownership_move_returned_literal_address_locals(tc.a.child(&node, 0), pos,
+					in_sum || target is SumType)
 			}
 		}
 		.struct_init, .assoc, .field_init, .array_literal, .array_init, .map_init, .paren {
 			for i in 0 .. node.children_count {
-				tc.ownership_move_returned_literal_address_locals(tc.a.child(&node, i), pos)
+				tc.ownership_move_returned_literal_address_locals(tc.a.child(&node, i), pos, in_sum)
 			}
 		}
 		else {}
 	}
+}
+
+// ownership_return_slots_share_name reports whether two slots of the return `return_id` use `name`.
+fn (tc &TypeChecker) ownership_return_slots_share_name(return_id flat.NodeId, name string) bool {
+	ret := tc.a.node(return_id)
+	mut count := 0
+	for i in 0 .. ret.children_count {
+		if tc.ownership_expr_mentions_name(tc.a.child(ret, i), name) { count++ }
+	}
+	return count > 1
 }
 
 // ownership_returned_value_id returns the local in `return unsafe { s }` when the function owns
@@ -23423,7 +23493,8 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		}
 		// A direct return of &local records the owner and its descendants below.
 		if name.len == 0 {
-			tc.ownership_move_returned_literal_address_locals(expr_id, id)
+			tc.ownership_clone_returned_or_projection(expr_id, i)
+			tc.ownership_move_returned_literal_address_locals(expr_id, id, false)
 		}
 		tc.ownership_mark_return_aggregate_literal_descendants(st.cur_fn, i, '', expr_id, id)
 		tc.ownership_autofree_own_returned_call_literals(expr_id, id, 0)
