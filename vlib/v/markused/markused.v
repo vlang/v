@@ -6880,7 +6880,8 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
 				if collect_initializer_ref && !c.selector_base_is_local(child, local_values)
 					&& child.children_count > 0 {
 					base := c.a.child_node(child, 0)
-					if base.kind == .ident && base.value_text().len > 0 && child.value_text().len > 0 {
+					if base.kind == .ident && base.value_text().len > 0 && child.value_text().len > 0
+						&& c.selector_may_name_const(child.value_text()) {
 						c.add_initializer_ref_candidates('${base.value_text()}.${child.value_text()}', cur_module, imports, mut initializer_refs)
 					}
 				}
@@ -7346,7 +7347,8 @@ fn (c &CallCollector) collect_initializer_expr_refs(node &flat.Node, cur_module 
 		.selector {
 			if node.children_count > 0 {
 				base := c.a.child_node(node, 0)
-				if base.kind == .ident && base.value_text().len > 0 && node.value_text().len > 0 {
+				if base.kind == .ident && base.value_text().len > 0 && node.value_text().len > 0
+					&& c.selector_may_name_const(node.value_text()) {
 					c.add_initializer_ref_candidates('${base.value_text()}.${node.value_text()}', cur_module, imports, mut refs)
 				}
 			}
@@ -7379,7 +7381,8 @@ fn (c &CallCollector) collect_initializer_refs_with_locals(node &flat.Node, cur_
 			.selector {
 				if !c.selector_base_is_local(child, local_values) && child.children_count > 0 {
 					base := c.a.child_node(child, 0)
-					if base.kind == .ident && base.value_text().len > 0 && child.value_text().len > 0 {
+					if base.kind == .ident && base.value_text().len > 0 && child.value_text().len > 0
+						&& c.selector_may_name_const(child.value_text()) {
 						c.add_initializer_ref_candidates('${base.value_text()}.${child.value_text()}', cur_module, imports, mut refs)
 					}
 				}
@@ -7406,6 +7409,15 @@ fn (c &CallCollector) collect_initializer_refs_with_locals(node &flat.Node, cur_
 			}
 		}
 	}
+}
+
+// selector_may_name_const reports whether `base.member` can name a constant. Every
+// candidate spelling of such a selector ends in `.member` or is `member`, and a
+// complete index holds the last segment of every constant: most selectors name a
+// field or a type, and need no candidate strings.
+@[inline]
+fn (c &CallCollector) selector_may_name_const(member string) bool {
+	return !c.const_suffixes_complete || c.const_suffixes[member] || member.index_u8(`.`) >= 0
 }
 
 fn (c &CallCollector) add_initializer_ref_candidates(name string, cur_module string, imports map[string]string, mut refs []string) {
