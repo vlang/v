@@ -391,7 +391,8 @@ fn (mut g FlatGen) gen_array_equality_literal_arg(names []string, arg_idx int, a
 
 // gen_borrowed_scalar_array_literal writes an array literal of numbers, bools or enum values that
 // is an operand of `==`. The comparison only reads the length and the data, so the literal needs
-// no allocation, which nothing would free with -autofree.
+// no allocation, which nothing would free with -autofree. A literal with casts does not get here:
+// the transformer builds it on the heap and frees it, see free_compared_scalar_literal.
 fn (mut g FlatGen) gen_borrowed_scalar_array_literal(names []string, node flat.Node, elem_type types.Type) bool {
 	if !g.tc.autofree_mode || '__v_array_eq_raw' !in names || g.ccompiler == 'cplusplus'
 		|| node.children_count == 0 {

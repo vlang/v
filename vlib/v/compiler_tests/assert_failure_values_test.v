@@ -169,3 +169,98 @@ fn test_failed_asserts_in_test_files_report_case_values() {
 	}
 	assert !output.contains('V panic'), output
 }
+
+const literal_operand_reports = "assert b == [u8(1), last]
+   left value: b = [1, 2]
+  right value: [u8(1), last] = [1, 5]
+assert [u8(1), last] == b
+   left value: [u8(1), last] = [1, 5]
+  right value: b = [1, 2]
+assert bytes() == [u8(1), last]
+   left value: bytes() = [1, 2]
+  right value: [u8(1), last] = [1, 5]
+assert [u8(1), last] == bytes()
+   left value: [u8(1), last] = [1, 5]
+  right value: bytes() = [1, 2]
+assert b.clone() == [u8(1), last]
+   left value: b.clone() = [1, 2]
+  right value: [u8(1), last] = [1, 5]
+assert b == [u8(1), last], 'message \${last}'
+   left value: b = [1, 2]
+  right value: [u8(1), last] = [1, 5]
+      message: message 5
+assert bytes() == [u8(1), last], 'message \${last}'
+   left value: bytes() = [1, 2]
+  right value: [u8(1), last] = [1, 5]
+      message: message 5
+assert (b == [u8(1), 2]) == (b == [u8(1), last])
+   left value: (b == [u8(1), 2]) = true
+  right value: (b == [u8(1), last]) = false
+assert b != [u8(1), last]
+   left value: b = [1, 2]
+  right value: [u8(1), last] = [1, 2]
+assert [u8(1), last] != b
+   left value: [u8(1), last] = [1, 2]
+  right value: b = [1, 2]
+assert bytes() != [u8(1), last]
+   left value: bytes() = [1, 2]
+  right value: [u8(1), last] = [1, 2]
+assert [u8(1), last] != bytes()
+   left value: [u8(1), last] = [1, 2]
+  right value: bytes() = [1, 2]
+assert f == [1.0, last]
+   left value: f = [1.0, 2.5]
+  right value: [1.0, last] = [1.0, 5.0]
+assert floats() == [1.0, last]
+   left value: floats() = [1.0, 2.5]
+  right value: [1.0, last] = [1.0, 5.0]
+assert [1.0, last] == floats()
+   left value: [1.0, last] = [1.0, 5.0]
+  right value: floats() = [1.0, 2.5]
+assert f == [f64(1), last]
+   left value: f = [1.0, 2.5]
+  right value: [f64(1), last] = [1.0, 5.0]"
+
+fn output_region(output string, name string) string {
+	assert output.contains('BEGIN ${name}\n'), output
+	assert output.contains('END ${name}\n'), output
+	return output.all_after('BEGIN ${name}\n').all_before('END ${name}\n')
+}
+
+// unfreed_allocations counts the traced allocations minus the traced frees.
+fn unfreed_allocations(output string) int {
+	return output.split_into_lines().filter(it.starts_with('_v_malloc')
+		|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len - output.count('free ptr:')
+}
+
+// test_failed_assert_reports_array_literal_operands checks that -autofree frees a literal
+// operand of an assert, but not before a failed assert has printed it.
+fn test_failed_assert_reports_array_literal_operands() {
+	name := 'array_literal_operands.v'
+	for flags in [[]string{}, ['-autofree', '-gc', 'none']] {
+		result := run_assert_failure_source(name, ...flags)
+		assert result.exit_code == 1, result.output
+		output := result.output.replace('\r\n', '\n')
+		assert output_region(output, 'pass') == '', output
+		mut reports := []string{}
+		for line in output_region(output, 'fail').split_into_lines() {
+			reports << if line.contains(': FAIL: fn ') {
+				'assert ' + line.all_after(': assert ')
+			} else {
+				line
+			}
+		}
+		assert reports.join('\n') == literal_operand_reports, '${flags}'
+		assert output.all_after('BEGIN panic\n').contains('   left value: b = [1, 2]\n  right value: [u8(1), 5] = [1, 5]\n'), output
+	}
+	traced := run_assert_failure_source(name, '-nocache', '-autofree', '-gc', 'none', '-d',
+		'trace_free', '-d', 'trace_malloc', '-d', 'trace_vcalloc')
+	output := traced.output.replace('\r\n', '\n')
+	for last in ['2', '5'] {
+		variables := output_region(output, 'variables ${last}')
+		literals := output_region(output, 'literals ${last}')
+		assert literals.count('free ptr:') == variables.count('free ptr:') + 7, output
+		// Formatted values and results of calls leak in both; the literals must add nothing.
+		assert unfreed_allocations(literals) == unfreed_allocations(variables), output
+	}
+}

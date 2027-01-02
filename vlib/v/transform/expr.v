@@ -3618,6 +3618,7 @@ fn (t &Transformer) type_needs_semantic_eq(typ_id u32) bool {
 // free_compared_scalar_literal stores `value`, the lowered array literal `source_id` of a
 // comparison, in a variable that is freed after the comparison. A literal of scalars that the C
 // generator can write on the stack needs no variable. Nothing else frees it with -autofree.
+// A failed assert prints its operands, so a literal that is one of them is freed after the assert.
 fn (mut t Transformer) free_compared_scalar_literal(source_id NodeId, value NodeId, elem_type u32, typ u32, mut drops []NodeId) NodeId {
 	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || !is_array_type(typ) {
 		return value
@@ -3627,6 +3628,12 @@ fn (mut t Transformer) free_compared_scalar_literal(source_id NodeId, value Node
 		|| t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type))
 		|| (t.node_value(value).kind == .array_literal && !t.array_elem_needs_element_eq(elem_type)) {
 		return value
+	}
+	side := if t.assert_watch.active { t.assert_watch.ids.index(int(source_id)) } else { -1 }
+	if side >= 0 {
+		arg := t.materialize_autofree_call_arg(value, typ, mut t.assert_drops)
+		t.assert_watch.results[side] = int(arg)
+		return arg
 	}
 	return t.materialize_autofree_call_arg(value, typ, mut drops)
 }
