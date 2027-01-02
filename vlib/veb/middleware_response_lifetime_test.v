@@ -557,6 +557,21 @@ fn test_takeover_conn_reusable_marks_the_context_as_reusable() {
 	assert !ctx.done
 }
 
+fn test_takeover_header_keeps_the_header_of_the_first_takeover() {
+	mut ctx := resp_ctx(.get, {})
+	ctx.set_header(.vary, 'Origin')
+	ctx.takeover_conn_reusable()
+	assert ctx.takeover_header().render() == ''
+	ctx.takeover_conn()
+	ctx.set_header(.vary, 'Accept')
+	ctx.takeover_conn()
+	mut header := ctx.takeover_header()
+	assert header.render() == 'Vary: Origin\r\n'
+	header.delete(.vary)
+	assert ctx.takeover_header().render() == 'Vary: Origin\r\n'
+	assert ctx.res.header.render() == 'Vary: Accept\r\n'
+}
+
 // A handler may answer with `!veb.Result`, not only `veb.Result`.
 //
 // A handler that can fail used to have two bad choices: hand-roll

@@ -36,7 +36,11 @@ pub mut:
 	conn &net.TcpConn @[required]
 }
 
-// start an SSE connection
+// start_connection starts an SSE connection by sending the status 200 with the
+// headers and cookies that were set on the response when `ctx.takeover_conn()`
+// was first called. Later changes are not sent. Content-Type, Connection and
+// Server are replaced, Content-Length and Transfer-Encoding are left out, and
+// `Cache-Control: no-cache` is added if the response has no Cache-Control.
 pub fn start_connection(mut ctx veb.Context) &SSEConnection {
 	if ctx.conn == nil {
 		eprintln('[veb.sse] WARNING: SSE requires a direct TCP connection (ctx.conn) which is not available. Use `ctx.takeover_conn()` before starting an SSE connection.')
@@ -46,12 +50,21 @@ pub fn start_connection(mut ctx veb.Context) &SSEConnection {
 	}
 	// Build and send HTTP response headers directly.
 	// SSE responses must NOT include Content-Length since data is streamed.
+	mut header := ctx.takeover_header()
+	for key in [http.CommonHeader.content_type, .connection, .server, .content_length,
+		.transfer_encoding] {
+		header.delete(key)
+	}
+	// These fields are not added to `header`, because it may have no room for them.
 	mut sb := strings.new_builder(256)
 	sb.write_string('HTTP/1.1 200 OK\r\n')
 	sb.write_string('Content-Type: text/event-stream\r\n')
 	sb.write_string('Connection: keep-alive\r\n')
-	sb.write_string('Cache-Control: no-cache\r\n')
+	if !header.contains(.cache_control) {
+		sb.write_string('Cache-Control: no-cache\r\n')
+	}
 	sb.write_string('Server: veb\r\n')
+	header.render_into_sb(mut sb)
 	sb.write_string('\r\n')
 	ctx.conn.write(sb) or {}
 
