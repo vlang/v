@@ -662,3 +662,60 @@ fn test_join_host_port_preserves_host_and_service_spelling() {
 	assert join_host_port('Example.COM', 'http') == 'Example.COM:http'
 	assert join_host_port('::1', 'https') == '[::1]:https'
 }
+
+fn test_fragment_escapes_are_kept() {
+	// Escapes in the fragment must survive parse -> str, like Go's net/url.
+	u := urllib.parse('https://example.com/cb#title=a%26b&state=1')!
+	assert u.fragment == 'title=a&b&state=1'
+	assert u.raw_fragment == 'title=a%26b&state=1'
+	assert u.str() == 'https://example.com/cb#title=a%26b&state=1'
+
+	v := urllib.parse('https://example.com/#/files/a%2Fb.txt')!
+	assert v.fragment == '/files/a/b.txt'
+	assert v.raw_fragment == '/files/a%2Fb.txt'
+	assert v.str() == 'https://example.com/#/files/a%2Fb.txt'
+
+	w := urllib.parse('https://example.com/cb#title=a%3Db')!
+	assert w.str() == 'https://example.com/cb#title=a%3Db'
+}
+
+fn test_escaped_fragment_requires_raw_fragment_to_decode_to_fragment() {
+	assert urllib.URL{
+		fragment:     'a/b'
+		raw_fragment: 'a%2Fb'
+	}.escaped_fragment() == 'a%2Fb'
+	assert urllib.URL{
+		fragment:     'a/b'
+		raw_fragment: 'a%b'
+	}.escaped_fragment() == 'a/b'
+	assert urllib.URL{
+		fragment:     'a b'
+		raw_fragment: 'a%zz'
+	}.escaped_fragment() == 'a%20b'
+	// a fragment containing characters that need escaping is escaped on output
+	assert urllib.parse('https://example.com/#a b')!.str() == 'https://example.com/#a%20b'
+}
+
+fn test_resolve_reference_keeps_raw_fragment() {
+	base := urllib.parse('http://a/b/c/d;p?q#title=a%26b')!
+	assert base.parse('')!.str() == 'http://a/b/c/d;p?q#title=a%26b'
+	assert base.parse('#x')!.str() == 'http://a/b/c/d;p?q#x'
+}
+
+fn test_fragment_round_trips() {
+	for url in ["https://example.com/#it's", 'https://example.com/#x%3Fy', '#%C3%A9'] {
+		assert urllib.parse(url)!.str() == url
+	}
+	base := urllib.parse('https://example.com/a')!
+	assert base.parse('b#a%26b')!.parse('')!.str() == 'https://example.com/b#a%26b'
+}
+
+fn test_assigning_fragment_ignores_stale_raw_fragment() {
+	mut u := urllib.parse('https://example.com/#a%26b')!
+	assert u.fragment == 'a&b'
+	assert u.escaped_fragment() == 'a%26b'
+	// raw_fragment still holds the parsed escapes, but no longer decodes to fragment.
+	u.fragment = 'c d'
+	assert u.escaped_fragment() == 'c%20d'
+	assert u.str() == 'https://example.com/#c%20d'
+}

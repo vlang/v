@@ -9114,6 +9114,9 @@ fn (tc &TypeChecker) ownership_drop_stmt_frees_own_field(id flat.NodeId, receive
 		}
 		return true
 	}
+	if node.kind in [.assign, .selector_assign] {
+		return tc.ownership_stmt_empties_own_field(node, receiver)
+	}
 	if node.kind != .call || node.children_count != 1 {
 		return false
 	}
@@ -9149,6 +9152,24 @@ fn (tc &TypeChecker) ownership_drop_stmt_frees_own_field(id flat.NodeId, receive
 		}
 	}
 	return false
+}
+
+// ownership_stmt_empties_own_field reports whether `node` is `receiver.field = value` with an
+// empty or scalar literal, such as `[]string{}`. A free() uses it to make a second call harmless.
+fn (tc &TypeChecker) ownership_stmt_empties_own_field(node &flat.Node, receiver string) bool {
+	if node.op != .assign || node.children_count != 2 {
+		return false
+	}
+	field := tc.a.child_node(node, 0)
+	if field.kind != .selector || field.children_count != 1 {
+		return false
+	}
+	base := tc.a.child_node(field, 0)
+	value := tc.a.child_node(node, 1)
+	return base.kind == .ident && base.value == receiver
+		&& (value.kind in [.string_literal, .int_literal, .float_literal, .bool_literal, .char_literal,
+			.nil_literal, .none_expr]
+			|| (value.kind in [.array_literal, .array_init, .map_init] && value.children_count == 0))
 }
 
 // ownership_copy_drop_is_independent is ownership_copy_has_independent_storage

@@ -260,7 +260,7 @@ pub fn (c &Client) presign(key string, opts PresignOptions) !string {
 		extra['x-amz-request-payer'] = 'requester'
 	}
 	return presign_url(creds, PresignRequest{
-		method:      http_method_to_string(opts.method)
+		method:      opts.method.str()
 		path:        path
 		expires_in:  opts.expires_in
 		extra_query: extra
