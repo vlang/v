@@ -2,6 +2,7 @@
 module main
 
 import crypto.ed25519
+import encoding.hex as hexcode
 import json2
 import net.http
 import os
@@ -569,7 +570,8 @@ fn test_a_placeholder_archive_base_fails_clearly() {
 		assert err.msg().contains('placeholder archive base'), err.msg()
 		// Version list, metadata, then configuration: that order is what tells a
 		// registry that holds the module from one that missed.
-		assert registry.log.requests() == ['/alpha/@v/list', '/alpha/@v/1.0.0.info', '/config.json'], registry.log.requests().join(', ')
+		assert registry.log.requests() == ['/alpha/@v/list', '/index.json', '/alpha/@v/1.0.0.info',
+			'/config.json'], registry.log.requests().join(', ')
 		return
 	}
 	assert false, 'a registry whose archive base is a placeholder was read as installable'
@@ -794,6 +796,58 @@ fn new_demo_registry() Registry {
 	return r
 }
 
+// A pin is only a trust anchor if the server cannot replace it. First use
+// records the served key; a changed or dropped key is refused.
+fn test_registry_key_decision_refuses_a_changed_or_dropped_key() {
+	first := registry_key_decision('', 'abcd', false) or {
+		assert false, 'first use was refused: ${err.msg()}'
+		''
+	}
+	assert first == 'abcd'
+	kept := registry_key_decision('abcd', 'abcd', true) or {
+		assert false, 'the pinned key was refused: ${err.msg()}'
+		''
+	}
+	assert kept == 'abcd'
+	if _ := registry_key_decision('abcd', 'ef01', false) {
+		assert false, 'a changed key was accepted'
+	}
+	if _ := registry_key_decision('abcd', '', false) {
+		assert false, 'a dropped key was accepted'
+	}
+	if _ := registry_key_decision('', '', true) {
+		assert false, 'an unsigned default registry was accepted'
+	}
+	unsigned := registry_key_decision('', '', false) or {
+		assert false, 'an unsigned non-default registry was refused: ${err.msg()}'
+		''
+	}
+	assert unsigned == ''
+}
+
+// The verifier checks the bytes that were served, against the key that was
+// pinned, so an edited index and an unrelated key both fail.
+fn test_registry_index_verification_covers_the_served_bytes() {
+	seed := hexcode.decode(registry_test_seed_hex)!
+	key := ed25519.new_key_from_seed(seed)
+	body := '{"modules":{}}'
+	sig := ed25519.sign(key, body.bytes())!.hex()
+	verify_registry_index('https://registry.invalid', registry_test_public_hex, body, sig) or {
+		assert false, 'a valid signature was refused: ${err.msg()}'
+		return
+	}
+	mut edited_verified := true
+	verify_registry_index('https://registry.invalid', registry_test_public_hex, body + ' ', sig) or {
+		edited_verified = false
+	}
+	assert !edited_verified, 'an edited index verified'
+	mut wrong_key_verified := true
+	verify_registry_index('https://registry.invalid', registry_other_public_hex, body, sig) or {
+		wrong_key_verified = false
+	}
+	assert !wrong_key_verified, 'a signature verified under another key'
+}
+
 fn test_an_unsigned_registry_vouches_for_nothing() {
 	r := new_demo_registry()
 	assert r.signature() == '', 'an unsigned registry produced a signature'
@@ -923,4 +977,77 @@ fn test_key_file_gate_is_platform_split() {
 	} $else {
 		assert !registry_key_is_private('/nonexistent-signing-key')
 	}
+}
+
+fn test_registry_key_identity_is_scoped_to_the_registry_url() {
+	a := registry_index_pin_path('https://Registry.invalid:443/A/')
+	assert a != ''
+	assert a == registry_index_pin_path('https://registry.invalid/A')
+	assert a != registry_index_pin_path('https://registry.invalid/a')
+	assert a != registry_index_pin_path('https://registry.invalid/b')
+	assert a != registry_index_pin_path('http://registry.invalid/A')
+	assert a != registry_index_pin_path('https://registry.invalid:9000/A')
+}
+
+fn test_signed_registry_rejects_conflicting_metadata_and_bad_first_signatures() {
+	root := os.join_path(os.vtmp_dir(), 'vpm_registry_pins_${os.getpid()}')
+	os.mkdir(root)!
+	old := os.getenv_opt('VMODULES')
+	os.setenv('VMODULES', root, true)
+	defer {
+		if value := old {
+			os.setenv('VMODULES', value, true)
+		} else {
+			os.unsetenv('VMODULES')
+		}
+		os.rmdir_all(root) or {}
+	}
+	key := ed25519.new_key_from_seed(hexcode.decode(registry_test_seed_hex)!)
+	config := json2.encode(RegistryConfig{ public_key: registry_test_public_hex })
+	mut registry := new_registry()
+	original := signing_demo_info('alpha', '1.0.0')
+	registry.add_module(ModuleInfo{
+		...original
+		yanked: true
+	})
+	beta := signing_demo_info('beta', '1.0.0')
+	registry.add_module(ModuleInfo{
+		...beta
+		dependencies: {
+			'dep': '1.0.0'
+		}
+	})
+	body := registry.canonical_json()
+	signature := json2.encode(ed25519.sign(key, body.bytes())!.hex())
+	feed_signature := json2.encode(ed25519.sign(key, '[]'.bytes())!.hex())
+	mut source := start_source({
+		'/config.json':            config
+		'/index.json':             body
+		'/signature.sig':          signature
+		'/alpha/@v/list':          '["1.0.0"]'
+		'/alpha/@v/1.0.0.info':    json2.encode(original)
+		'/beta/@v/list':           '["1.0.0"]'
+		'/beta/@v/1.0.0.info':     json2.encode(signing_demo_info('beta', '1.0.0'))
+		'/bad/config.json':        config
+		'/bad/index.json':         body + ' '
+		'/bad/signature.sig':      signature
+		'/bad/advisories.json':    '[] '
+		'/bad/advisories.json.sig': feed_signature
+	})!
+	defer { source.server.close() }
+	bad := source.base + '/bad'
+	if _ := registry_index_check(bad) {
+		assert false, 'accepted an edited index on first use'
+	}
+	assert !os.exists(registry_index_pin_path(bad))
+	if _ := fetch_signed_advisories(bad + '/advisories.json') {
+		assert false, 'accepted an edited advisory feed on first use'
+	}
+	assert !os.exists(registry_index_pin_path(bad))
+	for name in ['alpha', 'beta'] {
+		mut errors := []string{}
+		resolve_registry_module(source.base, name, mut errors)
+		assert errors.len == 1 && errors[0].contains('conflicts with the signed index'), errors.str()
+	}
+	assert os.read_file(registry_index_pin_path(source.base))!.trim_space() == registry_test_public_hex
 }
