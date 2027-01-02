@@ -1,5 +1,7 @@
 module svg
 
+import encoding.xml
+
 fn test_builder_roundtrip() {
 	mut d := new(200, 100)
 	d.circle(50, 50, 20, fill('#f00'), stroke('black'), stroke_width(2))
@@ -139,4 +141,33 @@ fn test_reused_subtree_has_distinct_ancestors() {
 	assert !selector_matches(&left.children[0].children[0], '#right rect')
 	assert selector_matches(&right.children[0].children[0], '#right rect')
 	assert !selector_matches(&group.children[0], '#right rect')
+}
+
+fn test_parsed_style_is_serialized_once() ! {
+	src := '<svg><rect id="r" style="fill:red; stroke: blue"/></svg>'
+	fast_doc := parse_svg(src)!
+	xml_doc := xml.XMLDocument.from_string(src)!
+	fallback_doc := document_from_root(from_xml_node(xml_doc.root))!
+	mut docs := [fast_doc, fallback_doc]
+	for mut doc in docs {
+		for minify in [false, true] {
+			out := doc.to_svg(WriteOptions{ minify: minify })
+			assert out.count(' style="') == 1
+			assert xml.XMLDocument.from_string(out)!.root.name == 'svg'
+			reparsed := parse_svg(out)!
+			assert reparsed.root.children[0].style.get('fill') == 'red'
+			assert reparsed.root.children[0].style.get('stroke') == 'blue'
+		}
+		doc.root.children[0].style.set('fill', 'green')
+		out := doc.to_svg(WriteOptions{ minify: true })
+		assert out.count(' style="') == 1
+		assert out.contains('style="fill: green; stroke: blue"')
+		assert !out.contains('fill:red')
+	}
+}
+
+fn test_serialize_raw_style_without_parsed_properties() {
+	mut e := elem('rect')
+	e.set_attr('style', 'fill:red')
+	assert e.to_svg(WriteOptions{ minify: true }) == '<rect style="fill:red"/>'
 }
