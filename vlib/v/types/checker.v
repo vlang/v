@@ -23305,7 +23305,7 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 	if tc.comptime_struct_update_id(body_id) != none || tc.comptime_struct_update_source_pos(node) != none {
 		return
 	}
-	if !is_regular_v_test_file(tc.cur_file)
+	if parts[0] != '_' && !is_regular_v_test_file(tc.cur_file)
 		&& !tc.comptime_subtree_references_var(body_id, parts[0]) {
 		tc.record_warning_at(.unknown_ident, 'unused variable: `${parts[0]}`', _id, tc.source_part_pos(node.pos, '\$for ', parts[0]))
 	}
