@@ -308,6 +308,8 @@ Windows shell output retains significant trailing spaces, including those produc
 Call `process.wait()` before `process.close()`, including after `process.signal_kill()`.
 On POSIX systems, waiting reaps the killed child and records its signal exit status.
 Repeated waits preserve the exit status already collected by `wait()` or `is_alive()`.
+A spawn that fails sets `status` to `.aborted`, `pid` and `code` to `-1`, and records
+the error in `err`; the signal methods do nothing for a process whose `pid` is below 1.
 On Unix, `process.run_stopped()` waits for the child to stop before executing its program.
 Call `process.signal_continue()` after completing any parent-side setup.
 
