@@ -20,7 +20,7 @@ fn testsuite_begin() {
 	// Isolate discovery from the outer runner's filters, without discarding the
 	// C compiler or libc requested by VFLAGS in the CI lane.
 	for name in ['VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_RUNNER', 'VTEST_RESUME_DIR', 'VTEST_LIST_UNITS',
-		'VTEST_FAILED_LIST', 'VTEST_KEEP_SESSION'] {
+		'VTEST_FAILED_LIST', 'VTEST_KEEP_SESSION', 'VTEST_FAIL_FAST'] {
 		os.unsetenv(name)
 	}
 	os.setenv('VEXE', @VEXE, true)
