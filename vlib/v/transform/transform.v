@@ -303,6 +303,8 @@ mut:
 	skip_generics                       bool
 	building_v                          bool
 	var_types                           []VarTypeBinding
+	lexical_scopes                      []u32 // ids of the open scopes, outermost first; see visible_var_type_index
+	last_lexical_scope                  u32
 	var_type_texts                      &flat.TypeTextTable = &flat.TypeTextTable{}
 	comptime_scalar_locals              map[string]ComptimeStringScalar
 	comptime_array_locals               map[string][]ComptimeStringScalar
@@ -1732,6 +1734,8 @@ mut:
 	// mut_optional_storage is the value type (`?&T`) of a `mut a ?T` parameter whose body
 	// reads it as `?T` (`typ`), see mut_optional_view_param.
 	mut_optional_storage u32
+	// scope is the lexical scope of the declaration, see lexical_scopes.
+	scope u32
 }
 
 // VarTypeUndo is one binding replaced inside a scope opened by mark_var_type_scope.
@@ -4466,11 +4470,17 @@ fn (mut t Transformer) set_var_type_binding(name string, typ u32, raw_typ u32, i
 		if t.var_type_indices.len != t.var_types.len {
 			t.var_type_indices[name] = i
 		}
+		old_scope := t.var_types[i].scope
 		t.var_types[i] = VarTypeBinding{
 			name:            name
 			typ:             typ
 			raw_typ:         raw
 			is_implicit_err: is_implicit_err
+			scope:           if t.lexical_scope_is_open(old_scope) {
+				old_scope
+			} else {
+				t.lexical_scope()
+			}
 		}
 		return
 	}
@@ -4483,7 +4493,28 @@ fn (mut t Transformer) set_var_type_binding(name string, typ u32, raw_typ u32, i
 		typ:             typ
 		raw_typ:         raw
 		is_implicit_err: is_implicit_err
+		scope:           t.lexical_scope()
 	}
+}
+
+// lexical_scope returns the id of the innermost scope being transformed, or 0 for the
+// scope of the function.
+@[inline]
+fn (t &Transformer) lexical_scope() u32 {
+	return if t.lexical_scopes.len > 0 { t.lexical_scopes.last() } else { u32(0) }
+}
+
+// lexical_scope_is_open reports whether the scope `id` has not ended yet.
+@[inline]
+fn (t &Transformer) lexical_scope_is_open(id u32) bool {
+	return id == 0 || id == t.lexical_scope() || id in t.lexical_scopes
+}
+
+// visible_var_type_index is var_type_index without the bindings whose scope has ended.
+// Those stay in var_types until another binding of the name replaces them.
+fn (t &Transformer) visible_var_type_index(name string) int {
+	i := t.var_type_index(name)
+	return if i >= 0 && t.lexical_scope_is_open(t.var_types[i].scope) { i } else { -1 }
 }
 
 fn (mut t Transformer) set_decl_var_type(node Node, name string, typ u32) {
@@ -9913,6 +9944,7 @@ fn (mut t Transformer) collect_mut_capture_sources(id NodeId) {
 // HeapedLocalState records which locals use heap storage and their complete binding metadata.
 struct HeapedLocalState {
 	cloned                bool
+	scope_depth           int // the number of lexical scopes around the saved one
 	heaped_amp_locals     map[string]bool
 	pointer_value_lvalues map[string]bool
 	pointer_value_rvalues map[string]bool
@@ -9924,14 +9956,18 @@ struct HeapedLocalState {
 // they are lexical bindings: restoring the state when the scope ends keeps a same-named
 // local of a later sibling scope (a pointer, a function) from being lowered as the moved
 // one. When the three maps are empty, restoring them is clearing them: they are not
-// copied.
-fn (t &Transformer) save_heaped_local_state() HeapedLocalState {
+// copied. The scope is open until the state is restored, see lexical_scopes.
+fn (mut t Transformer) save_heaped_local_state() HeapedLocalState {
+	scope_depth := t.lexical_scopes.len
+	t.last_lexical_scope++
+	t.lexical_scopes << t.last_lexical_scope
 	if t.heaped_amp_locals.len == 0 && t.pointer_value_lvalues.len == 0
 		&& t.pointer_value_rvalues.len == 0 {
-		return HeapedLocalState{}
+		return HeapedLocalState{ scope_depth: scope_depth }
 	}
 	return HeapedLocalState{
 		cloned:                true
+		scope_depth:           scope_depth
 		heaped_amp_locals:     clone_heaped_marks(t.heaped_amp_locals)
 		pointer_value_lvalues: clone_heaped_marks(t.pointer_value_lvalues)
 		pointer_value_rvalues: clone_heaped_marks(t.pointer_value_rvalues)
@@ -9993,6 +10029,7 @@ fn (t &Transformer) collect_marked_binding_indices(marked map[string]bool, mut i
 }
 
 fn (mut t Transformer) restore_heaped_local_state(state HeapedLocalState) {
+	t.lexical_scopes.trim(state.scope_depth)
 	if !state.cloned {
 		t.heaped_amp_locals.clear()
 		t.pointer_value_lvalues.clear()

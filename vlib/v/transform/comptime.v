@@ -292,10 +292,14 @@ fn (t &Transformer) comptime_for_value_source_type(raw_id u32) ?u32 {
 }
 
 fn (t &Transformer) comptime_for_var_source_type(name string) ?u32 {
-	raw_typ := t.trimmed_type_id(t.raw_var_type(name))
-	if raw_typ != 0 { return t.comptime_for_value_type_base(raw_typ) }
-	typ := t.trimmed_type_id(t.var_type(name))
-	if typ != 0 { return t.comptime_for_value_type_base(typ) }
+	i := t.visible_var_type_index(name)
+	if i >= 0 {
+		binding := t.var_types[i]
+		raw_typ := t.trimmed_type_id(binding.raw_typ)
+		if raw_typ != 0 { return t.comptime_for_value_type_base(raw_typ) }
+		typ := t.trimmed_type_id(binding.typ)
+		if typ != 0 { return t.comptime_for_value_type_base(typ) }
+	}
 	if global_typ := t.comptime_for_global_source_type(name) {
 		return t.comptime_for_value_type_base(global_typ)
 	}
@@ -304,11 +308,12 @@ fn (t &Transformer) comptime_for_var_source_type(name string) ?u32 {
 
 // comptime_for_module_global_source_type returns the type of the global that a `$for` source
 // names as `module.name`, where `module` is an import of the current file (or its alias), or
-// the short name of the current module. A local variable with that name hides the module.
+// the short name of the current module. A local variable with that name hides the
+// module until its scope ends.
 fn (t &Transformer) comptime_for_module_global_source_type(parts []u32) ?u32 {
 	if parts.len < 2 { return none }
 	alias := source_type_name(parts[0])
-	if t.raw_var_type(alias) != 0 { return none }
+	if t.visible_var_type_index(alias) >= 0 { return none }
 	name := source_type_name(parts[1])
 	if module_name := t.file_import_module(t.cur_file, alias) {
 		return t.current_module_global_type('${module_name}.${name}')
