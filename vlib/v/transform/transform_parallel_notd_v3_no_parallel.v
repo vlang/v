@@ -784,6 +784,11 @@ fn (mut t Transformer) merge_and_pull_shared_pieces(mut pieces []SharedChunkArgs
 // and queues the piece. The helpers live in the returned arena until the merge.
 fn (mut t Transformer) fork_shared_pieces(mut pieces []SharedChunkArgs, a &SharedPullArgs) voidptr {
 	scope := transform_worker_scope_begin(t.scope_parallel_workers)
+	// Resolving a selector first asks whether any static type method has its name.
+	// Every helper forked below inherits the list of those names and the number of
+	// signatures it covers; the list lives in this arena, like the helpers. A helper
+	// whose batches only merge into its own checker never lists the names itself.
+	t.tc.refresh_transform_static_method_names()
 	for idx in 1 .. pieces.len {
 		view := shared_region_view(mut t.a, a.node_starts[idx], a.node_starts[idx + 1], a.child_starts[idx],
 			a.child_starts[idx + 1])
@@ -796,6 +801,8 @@ fn (mut t Transformer) fork_shared_pieces(mut pieces []SharedChunkArgs, a &Share
 		pieces[idx].worker = voidptr(ww)
 		a.queue <- idx
 	}
+	// The master checker outlives this arena, and lists the names for its own batches.
+	t.tc.forget_transform_static_method_names()
 	a.queue.close()
 	transform_worker_scope_leave(scope)
 	return scope
