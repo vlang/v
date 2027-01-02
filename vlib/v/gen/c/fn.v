@@ -18905,10 +18905,15 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 		g.tc.cur_module = item.module
 		ret_type := g.fn_node_return_type(node, item.module)
 		object_export_linkage := g.begin_object_export_linkage(qfn)
-		if export_name := g.export_fn_name_in_module(item.module, node.value) {
-			if export_name == qfn {
-				g.write(g.exported_symbol_attribute())
-			}
+		// Looked up once for both uses below: the lookup builds the dotted name.
+		mut has_export := false
+		mut export_name := ''
+		if found_export := g.export_fn_name_in_module(item.module, node.value) {
+			has_export = true
+			export_name = found_export
+		}
+		if has_export && export_name == qfn {
+			g.write(g.exported_symbol_attribute())
 		}
 		g.write_forward_noreturn(item.node_id, item.module)
 		// Keep the prototype consistent with the definition for firmware
@@ -18925,19 +18930,17 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 		g.write_fn_node_params(node)
 		g.writeln(');')
 		g.end_object_export_linkage(object_export_linkage)
-		if !g.object_file_mode {
-			if export_name := g.export_fn_name_in_module(item.module, node.value) {
-				if export_name != qfn && export_name !in forwarded_exports {
-					forwarded_exports << export_name
-					g.write(g.exported_symbol_attribute())
-					g.write(g.export_wrapper_return_c_type(node, item.module, ret_type))
-					g.write(' ')
-					g.write(g.fn_node_callconv_prefix(node))
-					g.write_macro_safe_v_function_name(export_name)
-					g.write('(')
-					g.write_export_wrapper_params(node, item.module)
-					g.writeln(');')
-				}
+		if !g.object_file_mode && has_export {
+			if export_name != qfn && export_name !in forwarded_exports {
+				forwarded_exports << export_name
+				g.write(g.exported_symbol_attribute())
+				g.write(g.export_wrapper_return_c_type(node, item.module, ret_type))
+				g.write(' ')
+				g.write(g.fn_node_callconv_prefix(node))
+				g.write_macro_safe_v_function_name(export_name)
+				g.write('(')
+				g.write_export_wrapper_params(node, item.module)
+				g.writeln(');')
 			}
 		}
 	}
