@@ -812,6 +812,14 @@ These additions take precedence over the limits named above.
   variable declared with `unsafe { nil }` is a `voidptr`.
 - `a << b` appends one element if the array `b` is a variant of the sum type of the elements and
   is a literal or a variable, as in V.
+- `==` and `!=` of two references compare the structs, as V does, unless an operand is a parameter
+  with a reference or `&` of a variable. A `==` method is used where the type has one.
+- `==` and `!=` compare maps, and structs, arrays and sum types that contain maps, options or
+  themselves.
+- An immutable bool keeps the smart casts of the tests that it is declared with: `both := a is T
+  && b is T`.
+- Arms of an `if` can mix a sum type and its variants, `else if` arms can have sums and options,
+  and `&x` of a sum variable works for arguments, arms and struct variants.
 - A struct argument fits a `&Struct` parameter and a struct reference fits a `Struct` parameter,
   as in `child(node, 0)`. References to variables, fields and elements (`&x`, `&x.f`,
   `&x.items[i].f`) see later changes to them.
@@ -825,10 +833,12 @@ These additions take precedence over the limits named above.
 - A `voidptr` parameter takes any pointer, a literal `0`, or a variable, which is passed by its
   address.
 - A reference to a sum type fits a parameter of the sum type.
-- `sort_with_compare()` takes a comparison function for elements of any type. `mut *p` passes what
-  a reference points to.
+- `sort_with_compare()` takes a comparison function for elements of any type.
 - Any pointer is stored as a `voidptr`, and a `voidptr` fits any pointer parameter of a C
   function.
+- Arrays have a header with a length, the address of the elements, a capacity and a slice flag.
+  Slices, `.data`, `.cap`, `len = n`, `ensure_cap()` and appending within the capacity share
+  elements as in standard V; slices that safe code stores are cloned.
 - Assignments, all compound operators, `++`, `--` and `<<` accept any target: nested fields,
   elements, map values, globals, embedded records and dereferenced pointers, also in multiple
   assignments.
@@ -856,6 +866,15 @@ These additions take precedence over the limits named above.
   captured values of a closure are an exception.
 - `$if 'text' == 'text'` compares string literals. Code after `exit()` in an `or` block is dropped
   or compiled as unreachable code.
+- `x in [Variant, Other]` and `!in` test the variant of a sum type. A mutable `&Sum` variable
+  returns as a `Sum` without `*`.
+- Operations and shifts of untyped literals stay literals: `emit(x | (1 << 5) | 17)` for a `u32`
+  parameter.
+- `@[unsafe]` functions call each other without a block, `m[k].field` works on `map[K]&T` in
+  `unsafe`, `&(p)[i]` and `*(&u32(&f))` work on pointers.
+- Loops over unsigned counters with an inclusive bound (`i <= 255`, `i >= 0`) end after the last
+  value, as in V. A `mut x T` argument can refer to another object (`x = other_reference`), `f =
+  fn [f] ...` calls itself, and returned constant maps are copies.
 - `[]T{len: n, cap: m, init: x}` with every element type; `init` runs for each element and can use
   `index`, in fixed arrays too.
 - Struct spread `S{...old, x: 1}`.
@@ -883,6 +902,12 @@ These additions take precedence over the limits named above.
 - A `mut t T` argument or receiver stands for a reference where one is expected, as in `Node{
   parent: t }`, `items << t` or `&T(t)`, and `*t` copies it. `f(mut *p)` passes what a reference
   or a pointer to an array points at.
+- `x in from .. to` and `!in` for integers and runes. An enum value can be an index of an array or
+  a string.
+- A fixed array fits where an array is expected: arguments, fields, results, elements and
+  assignments.
+- Maps with `u8`, `u16`, `i8`, `i16`, `rune`, `bool`, `f64`, `voidptr` and enum keys, and
+  `i32`/`i64` keys with any named value; arrays `[]&u8`.
 - Flag enum methods `has`, `all`, `is_empty`, `set`, `clear`, `toggle`, `set_all` and `clear_all`.
 - Functions and constants of `builtin`: `panic`, `panic_n`, `print`, `eprint`, `flush_stdout`,
   `int_min`, `int_max`, `malloc`, `vcalloc`, `tos` and related ones, `vmemcpy`, `vmemcmp`,
@@ -910,6 +935,18 @@ These additions take precedence over the limits named above.
 - `vstring`, `vstring_with_len`, `vstring_literal` of `&u8`/`&char`, `arguments()`,
   `string_from_wide`, `utf32_to_str_no_malloc`, `map_clone_sharing_keys`, `v_gettid`,
   `vcurrent_hash`.
+- `sort_with_compare` with callbacks for elements of any type, `compare_strings`, `.len` and
+  methods through `&string`.
+- `&x.field` and `&a[i]` of a sum as an argument or result; integers, strings and arrays for `&T`
+  parameters.
+- `array{data: p, len: n, ...}` and `string{str: p, len: n}` copy the memory; `.offset`,
+  `.flags.has(.is_slice)` and `.data` of any array as a `voidptr`; `[]T(x)`.
+- `*b`, `&[]T(b)` for array parameters, `&x.ptr` and `&global` as `voidptr`, `(&T(p))[i] = x`,
+  `&(&T(p))[i]`, `push_many` for strings and sums.
+- Maps have a hash index. A loop that deletes entries of its own map runs over a copy of it, as in
+  V; other loops visit entries that the body adds.
+- `array{data: p, len: n, cap: c}` shares the memory at p, and `.offset` and
+  `.flags.has(.is_slice)` give the values of V.
 - String methods such as `index_u8`, `index_after`, `contains_any`, `fields`, `split_any`,
   `split_once`, `repeat`, `replace_each`, `match_glob`, `title` and `is_int`, and `max_int`,
   `min_i32` and the other limits. They are V code in `cmd/tools/vgpu/builtin`, which is loaded
@@ -929,12 +966,22 @@ These additions take precedence over the limits named above.
   `hex2()` and `hex_full()`, and `u8` has `ascii_str()`.
 - Arrays have `trim()`, `drop()`, `delete_many()`, `pop_left()`, `grow_len()`, `push_many()` and
   `cap`, which is always the length. `vbytes()` copies bytes from an address.
-- `s#[a..b]` and `a#[a..b]`, with negative and out of range bounds.
 - The remaining string methods: `rsplit`, `rsplit_any`, `rsplit_nth`, `trim_indent`,
   `strip_margin`, `camel_to_snake`, `snake_to_camel`, `expand_tabs`, `format`, `substr_ni`,
   `substr_or`, `u8_array`, `is_hex`, `is_bin`, `is_oct`, `lfill`, `rfill`, `len_utf8` and others;
   `sort_by_len()` and `sort_ignore_case()`; `repeat()`, `bytes()`, `length_in_bytes()` of runes.
   They are in `builtin/text.v`.
+- `println`, interpolation and `str()` take arrays, maps, structs, sum types, options and
+  references, with the texts that V generates. They are in `builtin/parts.v`.
+- Formats with variables such as `${name:-(width)}` and `${x:(width).(digits)f}`, `voidptr`
+  values, `count(it > 1)` of arrays, `err.free()` and `p - q` of two pointers in `unsafe`.
+- A call that returns `?T` or `!T` can be a statement, which ignores a failure, and the `or` block
+  of a call with several results can end in such a call with its own `or` block.
+- A call can have a comma after its last argument. Pointers to numbers and `voidptr` have an
+  order. `&m` of a map can be an element of an array, and `p[key]` reads the map behind it in
+  `unsafe`.
+- A list of sum values makes a fixed array with `]!`, an array of bytes appends to an alias of
+  `[]u8`, and a list of results dereferences `&Sum`.
 - `$if` knows every target, compiler and build flag of V, also around declarations of a file
   without a `module` line; `@BACKEND` is `metal`.
 - `@FN`, `@METHOD`, `@STRUCT`, `@MOD` (in the main module), `@LINE`, `@COLUMN`, `@OS`,
@@ -967,6 +1014,14 @@ These additions take precedence over the limits named above.
   references to numbers.
 - `f(a: 1)` for a last parameter of any struct type, with a field per line, `mut []T{}` arguments,
   `*(p + n) = x`, channels compared with `==`, and pointers compared with `0`.
+- References to number, string and boolean variables (`p := &n`) can be stored and returned.
+  `a[i..j] or { ... }` and `a[i..j]!`.
+- `&rune`, `trim_space_left()`, `trim_space_right()`, `rune.bytes()`, and `c'...'` for a `voidptr`
+  parameter.
+- `(*p)++` and `(*p)--` in safe code, `(*p) = x` in unsafe code.
+- `defer` in value blocks: the arms of `x := if`, `match` and `unsafe`, and `or` blocks.
+- `if _ := f()` with a function that returns `!`.
+- `strings.Builder{}`, and methods that change a `&strings.Builder` field.
 
 ## Execution
 

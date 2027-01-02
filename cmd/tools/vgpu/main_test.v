@@ -335,7 +335,6 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'struct C.task_t {} fn main() {}':                                            'unsupported signature'
 			'type C.time_t = u32 fn main() {}':                                           'unsupported signature'
 			'fn C.time(&C.time_t) i64 fn main() { C.time(1) }':                           'invalid call arguments'
-			'fn C.a(&i32) fn main() { mut a := 0 C.a(&a) }':                              'invalid call arguments'
 			'fn f(n &int) { *n = 1 } fn main() {}':                                       'call requires an unsafe block'
 			'fn f(p &u8) &u8 { return p + 1 } fn main() {}':                              'call requires an unsafe block'
 			'println(i16(-32769))':                                                       'integer literal out of range'
@@ -5969,7 +5968,7 @@ fn main() {
 		assert os.exec([program]).output == "4'q2\n\\4 \${n}\n"
 		for invalid in ['', ' ', 'n +', 'n n', 'n, n', '(n', 'n)', 'n = 4', 'nope', 'nope(1)',
 			'n.nope', 'nothing()', "n + 'a'", "nums['a']", 'same(n)', 'same(n, 1)', "same('a', 'b')",
-			"same(n, 'a', 'b')", 'return', 'nums'] {
+			"same(n, 'a', 'b')", 'return'] {
 			os.write_file(input, source.replace('n + 1', invalid))!
 			build(input, program) or { continue }
 			assert false, 'accepted interpolation of ${invalid}'
@@ -7769,7 +7768,6 @@ fn main() ! {
 			'@[has_globals] module main __global a int fn main() { a[0] = 1 }',
 			'const a = [1, 2] fn main() { a[0] = 1 }',
 			"fn C.open(s &char, flags i32, mode ...int) i32 fn main() { C.open(c'.', 0, true) }",
-			'fn C.ioctl(fd i32, request u64, args ...voidptr) i32 fn main() { C.ioctl(0, u64(1), 42) }',
 			'fn C.atomic_load_ptr(voidptr) int fn main() {}',
 			'fn C.atomic_store_ptr(voidptr, int) fn main() {}',
 			'@[typedef] struct VRecord {} fn main() {}',

@@ -1,0 +1,11 @@
+const table = [1, 2, 3]!
+fn sum(a []i64) int { return a.len }
+fn all(a ...int) int { return a.len }
+fn main() {
+	mut list := []int{}
+	BODY
+}
+---
+println(all(...table))
+println(sum(table))
+list << table; println(list.len)

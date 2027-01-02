@@ -1,0 +1,19 @@
+fn pair(n int) ?(int, int) {
+	if n > 0 {
+		return n, n + 1
+	}
+	return none
+}
+
+fn one(n int) ?string {
+	return if n > 0 { 's' } else { none }
+}
+
+fn main() {
+	BODY
+}
+---
+x, y := pair(0) or { pair(0) or { 7, 'a' } }; println(x + y)
+x, y := pair(0) or { pair(0) or { 7 } }; println(x + y)
+x, y := pair(0) or { one(0) or { 's' } }; println(x + y)
+x, y := pair(0) or { pair(3) }; println(x + y)

@@ -1,0 +1,16 @@
+fn main() {
+	s := 'abc'
+	a := [1, 2, 3]
+	m := {
+		'a': 1
+	}
+	mut names := ['b']
+	cnames := ['b']
+	BODY
+	println(s.len + a.len + m.len + names.len + cnames.len)
+}
+---
+println(s#['a'..])
+cnames.sort_by_len()
+x := names.sort_by_len()
+println(s#[1..2..3])

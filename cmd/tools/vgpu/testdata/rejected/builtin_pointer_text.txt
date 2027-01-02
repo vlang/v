@@ -1,0 +1,14 @@
+@[heap]
+struct Ids_ {
+mut:
+	ids map[string]int
+}
+fn wide_(a []u16) string {
+	return unsafe { string_from_wide(&a[0]) }
+}
+fn main() {
+	BODY
+}
+---
+s := 'hello'\nprintln(s.str.vstring())
+p := unsafe { voidptr(3) }\nprintln(unsafe { p.vstring() })

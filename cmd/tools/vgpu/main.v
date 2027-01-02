@@ -22,7 +22,8 @@ const max_functions = 65536
 const need_embed = u32(23)
 const need_revision = u32(24)
 // The V part of the builtin module. standalone/runtime.m has the same list.
-const builtin_sources = ['case.v', 'channel.v', 'format.v', 'number.v', 'string.v', 'support.v']
+const builtin_sources = ['case.v', 'channel.v', 'equal.v', 'format.v', 'number.v', 'parts.v', 'string.v',
+	'support.v', 'text.v']
 
 struct Batch {
 mut:
