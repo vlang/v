@@ -113,6 +113,7 @@ fn split_module_version(dep string) (string, string) {
 fn (mut p Parser) parse_module(m string, mut selector VpmInstallServerSelector, mut scope LockScope) {
 	kind := match true {
 		m.starts_with('https://') { ModuleKind.https }
+		m.starts_with('ssh://') { ModuleKind.ssh }
 		m.starts_with('git@') { ModuleKind.ssh }
 		m.starts_with('http://') { ModuleKind.http }
 		is_local_repository(m) { ModuleKind.local }
@@ -123,7 +124,13 @@ fn (mut p Parser) parse_module(m string, mut selector VpmInstallServerSelector, 
 	p.encountered_range = p.encountered_range || is_version_range(version)
 	key := match kind {
 		.registered { m }
-		.ssh { ident.replace(':', '/') + at_version(version) }
+		.ssh {
+			if ident.starts_with('ssh://') {
+				ident.all_after('//').trim_string_right('.git') + at_version(version)
+			} else {
+				ident.replace(':', '/') + at_version(version)
+			}
+		}
 		else { ident.all_after('//').trim_string_right('.git') + at_version(version) }
 	}
 
@@ -140,7 +147,7 @@ fn (mut p Parser) parse_module(m string, mut selector VpmInstallServerSelector, 
 				details: 'Support for `http` is deprecated, use `https` to ensure future compatibility.'
 			)
 		}
-		publisher, _ := get_ident_from_url(if kind == .ssh {
+		publisher, _ := get_ident_from_url(if kind == .ssh && ident.starts_with('git@') {
 			'https://' + ident['git@'.len..].replace(':', '/')
 		} else {
 			ident

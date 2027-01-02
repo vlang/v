@@ -290,6 +290,57 @@ fn test_clone_source_identity_preserves_repository_path_case_and_port() {
 	assert github == normalized_clone_source('git@github.com:owner/repo.git')
 }
 
+fn test_install_from_ssh_url() {
+	vmodules_path := os.join_path(test_path, 'vmodules_ssh_url')
+	test_utils.set_test_env(vmodules_path)
+	repo := os.join_path(test_path, 'ssh_url_repo')
+	port_repo := os.join_path(test_path, 'ssh_url_port_repo')
+	create_local_git_module(repo, 'owner.ssh_pkg')
+	create_local_git_module(port_repo, 'owner.ssh_port_pkg')
+	urls := ['ssh://git@example.test/owner/ssh_pkg.git',
+		'ssh://git@example.test:2222/owner/ssh_port_pkg.git']
+	rewrites := [file_url(repo), file_url(port_repo)]
+	previous_count := os.getenv_opt('GIT_CONFIG_COUNT')
+	mut kept := []string{}
+	for i, _ in urls {
+		key_name := 'GIT_CONFIG_KEY_${i}'
+		value_name := 'GIT_CONFIG_VALUE_${i}'
+		kept << os.getenv(key_name)
+		kept << os.getenv(value_name)
+		os.setenv(key_name, 'url.${rewrites[i]}.insteadOf', true)
+		os.setenv(value_name, urls[i], true)
+	}
+	os.setenv('GIT_CONFIG_COUNT', urls.len.str(), true)
+	defer {
+		if count := previous_count {
+			os.setenv('GIT_CONFIG_COUNT', count, true)
+		} else {
+			os.unsetenv('GIT_CONFIG_COUNT')
+		}
+		for i, _ in urls {
+			key_name := 'GIT_CONFIG_KEY_${i}'
+			value_name := 'GIT_CONFIG_VALUE_${i}'
+			if kept[i * 2] == '' {
+				os.unsetenv(key_name)
+			} else {
+				os.setenv(key_name, kept[i * 2], true)
+			}
+			if kept[i * 2 + 1] == '' {
+				os.unsetenv(value_name)
+			} else {
+				os.setenv(value_name, kept[i * 2 + 1], true)
+			}
+		}
+	}
+	for i, url in urls {
+		res := cmd_ok_args(@LOCATION, [local_vpm, 'install', url])
+		name := if i == 0 { 'owner.ssh_pkg' } else { 'owner.ssh_port_pkg' }
+		assert res.output.contains('Installed `${name}`'), res.output
+		assert os.exists(os.join_path(vmodules_path, 'owner',
+			if i == 0 { 'ssh_pkg' } else { 'ssh_port_pkg' }, 'v.mod'))
+	}
+}
+
 fn test_dotted_install_does_not_follow_linked_namespace() {
 	$if !windows {
 		vmodules_path := os.join_path(test_path, 'vmodules_linked_namespace')
