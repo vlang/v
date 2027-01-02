@@ -1736,7 +1736,11 @@ fn (mut t Transformer) clone_attribute_subst_scoped(id NodeId, var_name string, 
 			}
 		}
 	}
-	return t.clone_attribute_subst_children(node, var_name, attr, inner_vars, schemas)
+	result := t.clone_attribute_subst_children(node, var_name, attr, inner_vars, schemas)
+	if result != id {
+		t.copy_comptime_clone_resolution(id, result)
+	}
+	return result
 }
 
 fn (t &Transformer) subst_attribute_cond(cond string, var_name string, attr AttributeMeta, schemas []AttributeSchemaInfo) string {
@@ -2342,7 +2346,11 @@ fn (mut t Transformer) clone_param_subst_scoped(id NodeId, var_name string, para
 		}
 		return t.clone_param_subst_children_with_value(node, var_name, param, inner_vars, cond)
 	}
-	return t.clone_param_subst_children(node, var_name, param, inner_vars)
+	result := t.clone_param_subst_children(node, var_name, param, inner_vars)
+	if result != id {
+		t.copy_comptime_clone_resolution(id, result)
+	}
+	return result
 }
 
 fn (t &Transformer) typeof_arg_is_param_typ(id NodeId, var_name string) bool {
@@ -2954,6 +2962,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 		}
 	}
 	clone := t.clone_method_subst_children(node, var_name, method, inner_vars) or { return none }
+	t.copy_comptime_clone_resolution(id, clone)
 	if node.kind == .ident {
 		semantic_type := t.node_type(id)
 
@@ -4055,6 +4064,7 @@ fn (mut t Transformer) clone_value_subst_scoped(id NodeId, var_name string, item
 		}
 	}
 	clone_id := t.add_comptime_clone(node, value, node.typ, children)
+	t.copy_comptime_clone_resolution(id, clone_id)
 	if attr_var.len > 0 {
 		return t.unroll_reflected_attributes_loop(clone_id, attr_var, item.raw_attribute_data(), source_type_name(item.attribute_module_id), inner_vars)
 	}
@@ -4621,6 +4631,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
 	if node.kind == .ident && t.mut_param_values[node.value] {
 		t.mut_value_ident_nodes[int(clone_id)] = true
 	}
+	t.copy_comptime_clone_resolution(id, clone_id)
 	return clone_id
 }
 
@@ -5626,7 +5637,9 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 		}
 		return t.clone_field_subst_children_with_value(node, var_name, fm, inner_vars, cond)
 	}
-	return t.clone_field_subst_children(node, var_name, fm, inner_vars)
+	result := t.clone_field_subst_children(node, var_name, fm, inner_vars) or { return none }
+	t.copy_comptime_clone_resolution(id, result)
+	return result
 }
 
 fn (t &Transformer) reflected_field_value_selector(id NodeId, var_name string) bool {
@@ -6905,6 +6918,24 @@ fn (value &MethodMeta) return_type_text() string {
 @[inline]
 fn (value &EnumValueMeta) enum_name_text() string {
 	return source_type_name(value.enum_name)
+}
+
+// copy_comptime_clone_resolution copies the checker's records of `src_id` in a `$for` body to its
+// clone `dst_id`. The checker resolves a generic method value `h.names[int]` on the index node.
+// Monomorphization binds the clone by the resolved name, but a call that takes it, such as
+// `a.map(h.names[int])`, can be lowered before that and needs its function type to tell it from an
+// element expression. Generic function clones do not come here: their types need substitution.
+fn (mut t Transformer) copy_comptime_clone_resolution(src_id NodeId, dst_id NodeId) {
+	t.copy_cloned_resolution(src_id, dst_id)
+	if src_id == dst_id || !t.valid_node_id(dst_id) || t.a.nodes[dst_id].kind != .index || isnil(t.tc) {
+		return
+	}
+	method := t.tc.resolved_call_name(src_id) or { return }
+	if method !in t.tc.fn_generic_params { return }
+	typ := t.fn_value_type_name(src_id) or { return }
+	if !t.generic_arg_is_unresolved(typ) {
+		t.annotate(dst_id, typ)
+	}
 }
 
 fn (mut t Transformer) add_comptime_clone(node Node, value string, typ u32, children []NodeId) NodeId {
