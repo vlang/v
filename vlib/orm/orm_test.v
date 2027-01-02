@@ -178,6 +178,68 @@ fn test_orm_select_with_signed_static_where_literal() {
 	assert rows[0].score == -1
 }
 
+fn test_orm_select_with_unary_minus_where_expr() {
+	mut db := sqlite.connect(':memory:') or { panic(err) }
+	defer {
+		db.close() or {}
+	}
+
+	sql db {
+		create table SignedScoreUser
+	}!
+
+	negative := SignedScoreUser{
+		score: -5
+	}
+	positive := SignedScoreUser{
+		score: 5
+	}
+
+	sql db {
+		insert negative into SignedScoreUser
+		insert positive into SignedScoreUser
+	}!
+
+	x := 5
+	count_neg := sql db {
+		select count from SignedScoreUser where score == -x
+	}!
+	assert count_neg == 1
+
+	rows_neg := sql db {
+		select from SignedScoreUser where score == -x
+	}!
+	assert rows_neg.len == 1
+	assert rows_neg[0].score == -5
+
+	rows_lit := sql db {
+		select from SignedScoreUser where score == -5
+	}!
+	assert rows_lit.len == 1
+	assert rows_lit[0].score == -5
+
+	rows_pos := sql db {
+		select from SignedScoreUser where score == -(-x)
+	}!
+	assert rows_pos.len == 1
+	assert rows_pos[0].score == 5
+
+	y := 4
+	rows_group := sql db {
+		select from SignedScoreUser where score == -(y + 1)
+	}!
+	assert rows_group.len == 1
+	assert rows_group[0].score == -5
+
+	dyn_rows := sql db {
+		dynamic select from SignedScoreUser where {
+		score == -x
+	}
+	}!
+	assert dyn_rows.len == 1
+	assert dyn_rows[0].score == -5
+}
+
 fn test_orm_select_specific_fields() {
 	mut db := sqlite.connect(':memory:') or { panic(err) }
 	defer {
