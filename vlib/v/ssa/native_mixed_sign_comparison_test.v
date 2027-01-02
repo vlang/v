@@ -676,7 +676,8 @@ fn test_native_comparison_with_a_long_sum() {
 	if native_backend() == '' {
 		return
 	}
-	sum := 'u' + ' + 1'.repeat(300)
+	// A deeper expression is an error (`expr level > 100`).
+	sum := 'u' + ' + 1'.repeat(90)
 	program := "module main
 
 fn run(minus i32, u u32) {

@@ -470,3 +470,31 @@ fn test_file_server_implements_handler() {
 	assert resp.status_code == 200
 	assert resp.body == 'hello world'
 }
+
+fn test_file_server_if_range() {
+	mut s := file_server(file_server_test_fs(), FileServerOptions{})
+	etag := s.handle(file_server_request(.get, '/hello.txt')).header.get(.etag) or { panic('no etag') }
+	for range in ['bytes=6-', 'bytes=100-200'] {
+		for value in ['"old"', 'W/${etag}', 'Wed, 21 Oct 2015 07:28:00 GMT'] {
+			resp := s.handle(file_server_request(.get, '/hello.txt', HeaderConfig{
+				key:   .range
+				value: range
+			}, HeaderConfig{
+				key:   .if_range
+				value: value
+			}))
+			assert resp.status_code == 200, '${range} ${value}'
+			assert resp.body == 'hello world'
+			assert resp.header.get(.content_range) == none
+		}
+	}
+	current := s.handle(file_server_request(.get, '/hello.txt', HeaderConfig{
+		key:   .range
+		value: 'bytes=6-'
+	}, HeaderConfig{
+		key:   .if_range
+		value: etag
+	}))
+	assert current.status_code == 206
+	assert current.body == 'world'
+}

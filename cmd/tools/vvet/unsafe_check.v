@@ -179,9 +179,9 @@ fn is_simple_wrapper(a &flat.FlatAst, parents map[flat.NodeId]flat.NodeId, sourc
 			// A successful type check cannot detect a change in grouping, e.g.
 			// 2 * unsafe { a + b }. Only unwrap expressions that bind as a unit.
 			expr := a.node(a.child(child, 0))
-			return expr.kind in [.ident, .int_literal, .float_literal, .char_literal,
-				.bool_literal, .string_literal, .string_interp, .nil_literal, .none_expr,
-				.paren, .call, .selector, .index, .cast_expr]
+			return expr.kind in [.ident, .int_literal, .float_literal, .char_literal, .bool_literal,
+				.string_literal, .string_interp, .nil_literal, .none_expr, .paren, .call, .selector,
+				.index, .cast_expr]
 		}
 	}
 	parent := parents[block.id] or { return false }

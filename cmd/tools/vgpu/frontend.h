@@ -104,91 +104,146 @@ GPU_NOINLINE bool skip_interpolation(GLOBAL uchar *s, LOCAL uint &p, uint end) {
     return false;
 }
 
+// Read one token from p. Zero stands for blanks and comments.
+GPU_NOINLINE uint scan_token(GLOBAL uchar *s, LOCAL uint &p, uint end) {
+    uint c = s[p++], k = c;
+    if (c == ' ' || c == '\n' || c == '\t' || c == '\r') return 0;
+    if (c == '/' && s[p] == '/') {
+        while (p < end && s[p] != '\n') p++;
+        return 0;
+    }
+    if (c == '/' && s[p] == '*') {
+        p++;
+        if (skip_block_comment(s, p, end)) return 0;
+        k = Bad;
+    } else if (c == 'r' && (s[p] == '\'' || s[p] == '"')) {
+        uint quote = s[p++];
+        while (p < end && s[p] != quote) p++;
+        k = p < end ? StringLit : Bad;
+        if (p < end) p++;
+    } else if (letter(c)) {
+        while (letter(s[p]) || digit(s[p])) p++;
+        k = Name;
+    } else if (digit(c)) {
+        k = Number;
+        if (c == '0' && s[p] == 'x') {
+            p++;
+            while (hex_digit(s[p]) < 16 || s[p] == '_') p++;
+        } else {
+            bool octal = c == '0' && s[p] == 'o';
+            if (octal) p++;
+            while (digit(s[p]) || s[p] == '_') p++;
+            if (!octal && s[p] == '.' && digit(s[p+1])) {
+                k = FloatLit;
+                p++;
+                while (digit(s[p]) || s[p] == '_') p++;
+            }
+            if (!octal && (s[p] == 'e' || s[p] == 'E')) {
+                k = FloatLit;
+                p++;
+                if (s[p] == '+' || s[p] == '-') p++;
+                while (digit(s[p])) p++;
+            }
+        }
+    } else if (c == '\'' || c == '"' || c == '`') {
+        while (p < end && s[p] != c) {
+            if (s[p] == '$' && c != '`' && s[p+1] == '{') {
+                p += 2;
+                if (!skip_interpolation(s, p, end)) { p = end; break; }
+                continue;
+            }
+            if (s[p] == '\\' && p + 1 < end) p++;
+            p++;
+        }
+        k = p < end ? (c == '`' ? RuneLit : StringLit) : Bad;
+        if (p < end) p++;
+    } else if (c == 0) k = Bad;
+    else if (c == '+' && s[p] == '+') { p++; k = Inc; }
+    else if (c == '-' && s[p] == '-') { p++; k = Dec; }
+    else if (c == '&' && s[p] == '&') { p++; k = And; }
+    else if (c == '|' && s[p] == '|') { p++; k = Or; }
+    else if (c == '<' && s[p] == '-') { p++; k = Arrow; }
+    else if (c == '<' && s[p] == '<') { p++; k = Append; }
+    else if (c == '>' && s[p] == '>') { p++; k = ShiftRight; }
+    else if (s[p] == '=') {
+        switch (c) {
+            case ':': k = Declare; break;
+            case '=': k = Eq; break;
+            case '!': k = Ne; break;
+            case '<': k = Le; break;
+            case '>': k = Ge; break;
+            case '+': k = AddAssign; break;
+            case '-': k = SubAssign; break;
+            case '|': k = OrAssign; break;
+            case '&': k = AndAssign; break;
+        }
+        if (k != c) p++;
+    }
+    return k;
+}
+
 // A file of n bytes occupies at most n tokens. The host reserves four
 // additional slots for EOF and lookahead, so files can be lexed independently.
-GPU bool tokenize(Input b, uint begin, uint end) {
-    bool conditional = false;
-    GLOBAL uchar *s = b.src;
+GPU uint tokenize(Input b, uint begin, uint end, LOCAL bool &conditional) {
     uint out = begin;
     for (uint p = begin; p < end;) {
-        uint start = p, c = s[p++], k = c;
-        if (c == ' ' || c == '\n' || c == '\t' || c == '\r') continue;
-        if (c == '/' && s[p] == '/') {
-            while (p < end && s[p] != '\n') p++;
-            continue;
-        }
-        if (c == '/' && s[p] == '*') {
-            p++;
-            if (skip_block_comment(s, p, end)) continue;
-            k = Bad;
-        } else if (c == 'r' && (s[p] == '\'' || s[p] == '"')) {
-            uint quote = s[p++];
-            while (p < end && s[p] != quote) p++;
-            k = p < end ? StringLit : Bad;
-            if (p < end) p++;
-        } else if (letter(c)) {
-            while (letter(s[p]) || digit(s[p])) p++;
-            k = Name;
-        } else if (digit(c)) {
-            k = Number;
-            if (c == '0' && s[p] == 'x') {
-                p++;
-                while (hex_digit(s[p]) < 16 || s[p] == '_') p++;
-            } else {
-                bool octal = c == '0' && s[p] == 'o';
-                if (octal) p++;
-                while (digit(s[p]) || s[p] == '_') p++;
-                if (!octal && s[p] == '.' && digit(s[p+1])) {
-                    k = FloatLit;
-                    p++;
-                    while (digit(s[p]) || s[p] == '_') p++;
-                }
-                if (!octal && (s[p] == 'e' || s[p] == 'E')) {
-                    k = FloatLit;
-                    p++;
-                    if (s[p] == '+' || s[p] == '-') p++;
-                    while (digit(s[p])) p++;
-                }
-            }
-        } else if (c == '\'' || c == '"' || c == '`') {
-            while (p < end && s[p] != c) {
-                if (s[p] == '$' && c != '`' && s[p+1] == '{') {
-                    p += 2;
-                    if (!skip_interpolation(s, p, end)) { p = end; break; }
-                    continue;
-                }
-                if (s[p] == '\\' && p + 1 < end) p++;
-                p++;
-            }
-            k = p < end ? (c == '`' ? RuneLit : StringLit) : Bad;
-            if (p < end) p++;
-        } else if (c == 0) k = Bad;
-        else if (c == '+' && s[p] == '+') { p++; k = Inc; }
-        else if (c == '-' && s[p] == '-') { p++; k = Dec; }
-        else if (c == '&' && s[p] == '&') { p++; k = And; }
-        else if (c == '|' && s[p] == '|') { p++; k = Or; }
-        else if (c == '<' && s[p] == '-') { p++; k = Arrow; }
-        else if (c == '<' && s[p] == '<') { p++; k = Append; }
-        else if (c == '>' && s[p] == '>') { p++; k = ShiftRight; }
-        else if (s[p] == '=') {
-            switch (c) {
-                case ':': k = Declare; break;
-                case '=': k = Eq; break;
-                case '!': k = Ne; break;
-                case '<': k = Le; break;
-                case '>': k = Ge; break;
-                case '+': k = AddAssign; break;
-                case '-': k = SubAssign; break;
-                case '|': k = OrAssign; break;
-                case '&': k = AndAssign; break;
-            }
-            if (k != c) p++;
-        }
+        uint start = p, k = scan_token(b.src, p, end);
+        if (!k) continue;
         if (k == '$') conditional = true;
         b.tokens[out++] = Token{start, p, k};
     }
     for (uint j = 0; j < 4; j++) b.tokens[out+j] = Token{end, end, Eof};
-    return conditional;
+    return out;
+}
+
+// A string stays one token in the main stream. The tokens of its braced
+// expressions follow the file's EOF tokens, from '{' to the matching '}'.
+// Groups of strings nested in a group come after all the outer ones. Each group
+// has at least two bytes more than its tokens, so this fits in the file's span and
+// leaves its last slot for the bounds of the sorted outer groups.
+GPU_NOINLINE void lex_interpolations(Input b, uint begin, uint out, uint end) {
+    GLOBAL uchar *s = b.src;
+    GLOBAL Token *t = b.tokens;
+    uint first = out+4, tail = first, outer = 0;
+    for (uint i = begin; ; i++) {
+        if (i == out) {
+            i = first;
+            outer = tail;
+        }
+        if (outer && i >= tail) break;
+        if (t[i].kind != StringLit || s[t[i].start] == 'r') continue;
+        uint limit = t[i].end-1;
+        for (uint p = t[i].start+1; p < limit;) {
+            if (s[p] == '\\') p += 2;
+            else if (s[p++] == '$' && s[p] == '{') {
+                uint depth = 0;
+                do {
+                    uint start = p, k = scan_token(s, p, limit);
+                    if (!k) continue;
+                    if (k == '{') depth++;
+                    if (k == '}') depth--;
+                    t[tail++] = Token{start, p, k};
+                } while (depth && p < limit);
+            }
+        }
+    }
+    if (tail > first) t[end+3] = Token{first, outer, Eof};
+}
+
+// Find the tokens of the interpolation whose '{' is at p. Return zero if there are none.
+GPU_NOINLINE uint interpolation_group(Input b, uint file, uint p) {
+    uint last = b.files[file+1]-1;
+    Token bounds = b.tokens[last];
+    uint lo = bounds.start, hi = bounds.end;
+    while (lo < hi) {
+        uint mid = (lo+hi)/2;
+        if (b.tokens[mid].start < p) lo = mid+1;
+        else hi = mid;
+    }
+    // The groups of nested strings are rare and unsorted.
+    if (lo == bounds.end || b.tokens[lo].start != p)
+        for (lo = bounds.end; lo < last && b.tokens[lo].start != p; lo++) {}
+    return lo < last ? lo : 0;
 }
 
 // Keep the comparison loop out of the many keyword sites in the Metal kernels.
@@ -282,8 +337,7 @@ GPU bool has_globals(Input b, uint i) {
 // Select file-scope declarations before building the type and import indexes.
 // Compact only this file's tokens, preserving byte positions for diagnostics.
 // Body workers handle statement and expression branches after numeric defaults.
-GPU void lex(Input b, uint begin, uint end) {
-    if (!tokenize(b, begin, end)) return;
+GPU uint select_declarations(Input b, uint begin, uint end) {
     if (has_globals(b, begin)) begin += 4;
     bool has_module = word(b, begin, "module");
     GLOBAL Token *t = b.tokens;
@@ -323,9 +377,17 @@ GPU void lex(Input b, uint begin, uint end) {
         i++;
     }
     for (uint j = 0; j < 4; j++) t[out+j] = Token{end, end, Eof};
+    return out;
 }
 
-GPU bool same_name(Input b, Token a, uint j) {
+GPU void lex(Input b, uint begin, uint end) {
+    bool conditional = false;
+    uint last = tokenize(b, begin, end, conditional);
+    if (conditional) last = select_declarations(b, begin, end);
+    lex_interpolations(b, begin, last, end);
+}
+
+GPU_NOINLINE bool same_name(Input b, Token a, uint j) {
     Token z = b.tokens[j];
     if (a.end - a.start != z.end - z.start) return false;
     for (uint p = 0; p < a.end - a.start; p++)
@@ -353,7 +415,7 @@ GPU uint file_tag(Input b, uint file) {
 // Opaque inputs carry the requesting '$' token instead of a module ID.
 // A paired .c.v input points to the earlier .v file instead of a module.
 // Both file indices and token indices fit below bit 29 (32 MiB input cap).
-enum { EmbedTag = 0x40000000u, PairedTag = 0x20000000u, NeedEmbed = 23, NeedRevision = 24 };
+enum { EmbedTag = 0x40000000u, PairedTag = 0x20000000u, NeedEmbed = 23, NeedRevision = 24, NeedCase = 25 };
 GPU uint file_module(Input b, uint file) {
     uint tag = file_tag(b, file);
     if (tag & PairedTag) return file_tag(b, tag & (PairedTag-1));
@@ -445,7 +507,7 @@ enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, Integ
 GPU bool static_owner(uint kind) { return kind == StructDecl || kind == EnumDecl; }
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl || kind == RecordAlias; }
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, Rune, AtomicSlot,
+    Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CStat, Rune, AtomicSlot,
     CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr, OptionalU64, OptionalU32, ISize, USize, Pthread,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18,
     StringAliasBase = CallbackBase + SumBase, HandlerBase = 1 << 19,
@@ -492,7 +554,7 @@ enum ValueType {
     MatrixBase = ArrayUnit + Reference + SumBase, FixedBase = ArrayUnit + Reference + FixedUnit,
     FixedTags = 13, FixedEnd = FixedBase + FixedTags * FixedUnit,
     FixedSumRefBase = FixedSumBase + 16 * ArrayUnit, FixedRecordRefBase = FixedSumRefBase + 16 * ArrayUnit,
-    Opaque = FixedRecordRefBase + 16 * ArrayUnit, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, VoidptrPointer, StringPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
+    Opaque = FixedRecordRefBase + 16 * ArrayUnit, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, VoidptrPointer, StringPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, CStatPointer,
     // V pointers carry declaration IDs. Named C pointers carry token indices.
     PthreadPointer, AliasPointer, RecordLink = AliasPointer + SumBase, MapPointer = RecordLink + SumBase,
     ArrayPointer = MapPointer + (AliasBase - MapBase),
@@ -805,7 +867,8 @@ GPU LITERAL const char *arithmetic_method(uint op) {
     }
 }
 
-GPU uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const char *method = nullptr) {
+// Share the hash and probe loops across identifier and method lookups.
+GPU_NOINLINE uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const char *method = nullptr) {
     uint hash = external ? ~0u : mod;
     if (method) {
         for (uint p = 0; method[p]; p++) hash = (hash ^ method[p]) * 16777619u;
@@ -862,8 +925,8 @@ GPU_NOINLINE uint integer_type(Input b, uint i) {
 
 // The Darwin ABI fixes these layouts independently of V's ordinary record slots.
 // Keep record and pointer tags in the same order. Other C records stay opaque.
-GPU bool native_record(uint type) { return type >= CTimespec && type <= CTimebase; }
-GPU bool native_pointer(uint type) { return type >= TimespecPointer && type <= CTimebasePointer; }
+GPU bool native_record(uint type) { return type >= CTimespec && type <= CStat; }
+GPU bool native_pointer(uint type) { return type >= TimespecPointer && type <= CStatPointer; }
 
 // Darwin Mach port names are passed by value as unsigned 32-bit integers.
 GPU bool mach_port_type(Input b, uint name) {
@@ -875,12 +938,40 @@ GPU uint native_record_type(Input b, uint name) {
     if (word(b, name, "tm")) return CTm;
     if (word(b, name, "timeval")) return CTimeval;
     if (word(b, name, "mach_timebase_info_data_t")) return CTimebase;
+    if (word(b, name, "stat")) return CStat;
     return Void;
 }
 
-GPU uint native_field_count(uint type) { return type == CTm ? 10 : 2; }
+GPU uint native_field_count(uint type) { return type == CStat ? 21 : type == CTm ? 10 : 2; }
+
+GPU_NOINLINE LITERAL const char *stat_field_name(uint j) {
+    switch (j) {
+        case 0: return "st_dev";
+        case 1: return "st_mode";
+        case 2: return "st_nlink";
+        case 3: return "st_ino";
+        case 4: return "st_uid";
+        case 5: return "st_gid";
+        case 6: return "st_rdev";
+        case 7: return "st_atime";
+        case 8: return "st_atimensec";
+        case 9: return "st_mtime";
+        case 10: return "st_mtimensec";
+        case 11: return "st_ctime";
+        case 12: return "st_ctimensec";
+        case 13: return "st_birthtime";
+        case 14: return "st_birthtimensec";
+        case 15: return "st_size";
+        case 16: return "st_blocks";
+        case 17: return "st_blksize";
+        case 18: return "st_flags";
+        case 19: return "st_gen";
+        default: return "st_lspare";
+    }
+}
 
 GPU LITERAL const char *native_field_name(uint type, uint j) {
+    if (type == CStat) return stat_field_name(j);
     if (type == CTimespec) return j ? "tv_nsec" : "tv_sec";
     if (type == CTimeval) return j ? "tv_usec" : "tv_sec";
     if (type == CTimebase) return j ? "denom" : "numer";
@@ -900,6 +991,8 @@ GPU LITERAL const char *native_field_name(uint type, uint j) {
 
 GPU uint native_field_type(uint type, uint j) {
     if (type == CTimespec) return Int;
+    if (type == CStat) return j == 1 || j == 2 ? U16 : j == 3 ? U64 : j >= 7 && j <= 16 ? Wide :
+                              j == 0 || j == 6 || j == 17 || j == 20 ? I32 : U32;
     if (type == CTimeval) return j ? I32 : Wide;
     if (type == CTimebase) return U32;
     return j == 9 ? Int : I32;
@@ -909,7 +1002,11 @@ GPU_NOINLINE uint native_field(Input b, uint type, uint name, LOCAL uint &offset
     for (uint j = 0; j < native_field_count(type); j++) {
         if (!word(b, name, native_field_name(type, j))) continue;
         // Darwin aligns the long after tm_isdst to eight bytes.
-        offset = type == CTimeval || type == CTimespec ? 8*j : j == 9 ? 40 : 4*j;
+        // In struct stat the device, mode and link count fill the first eight bytes, and
+        // four bytes of padding follow st_rdev.
+        if (type == CStat) offset = j < 3 ? (j ? 2 + 2*j : 0) : j == 3 ? 8 : j < 7 ? 4*j :
+                                    j < 17 ? 8*j - 24 : 4*j + 44;
+        else offset = type == CTimeval || type == CTimespec ? 8*j : j == 9 ? 40 : 4*j;
         return native_field_type(type, j);
     }
     return Void;
@@ -1787,34 +1884,42 @@ GPU_NOINLINE bool rusage_layout(Input b, uint ref) {
 enum { MaxFields = 4096, EmbeddedOffset = MaxFields, UnionOffset = 2 * MaxFields, RequiredFieldBits = 64 };
 // Positional literals index fields by ordinal instead of a name token.
 enum { PositionalField = 1u << 31 };
-GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offset, bool writing) {
+GPU_NOINLINE uint direct_field(Input b, Function f, Token name, LOCAL uint &offset, bool writing,
+                               bool public_only = false) {
     uint i = f.body;
-    bool writable = false;
+    bool writable = false, visible = false;
     for (offset = 0; i < f.end; offset++) {
+        uint section = i;
         writable = field_section(b, i, writable);
+        if (public_only && section != i) visible = word(b, section, "pub");
         uint key = i;
         if (offset || !(f.attributes & EmbedsRecord)) i++;
         uint value = record_field_type(b, f, i);
         i = after_field(b, field_default(b, i, value));
-        if (name & PositionalField ? (name & ~PositionalField) == offset : same(b, key, name))
-            return writing && !writable ? Void : value;
+        if (name.kind == PositionalField ? name.start == offset : same_name(b, name, key))
+            return (writing && !writable) || (public_only && !visible) ? Void : value;
     }
     return Void;
 }
 
-GPU_NOINLINE uint field_type(Input b, uint type, uint name, LOCAL uint &offset, bool writing = false) {
+// Given the file that reads the field, skip private fields of other modules.
+GPU_NOINLINE uint field_type(Input b, uint type, uint name, LOCAL uint &offset, bool writing = false,
+                             uint reader = ~0u) {
     if (native_record(type)) {
         if (writing && type != CTm && type != CTimespec) return Void;
         return native_field(b, type, name, offset);
     }
     if (type < Record || type >= ArrayUnit) return Void;
     Function f = b.functions[record_origin(b, record_id(type))];
-    uint value = direct_field(b, f, name, offset, writing);
+    Token field = name & PositionalField ? Token{name & ~PositionalField, 0, PositionalField} : b.tokens[name];
+    uint mod = reader == ~0u ? 0 : file_module(b, reader);
+    uint value = direct_field(b, f, field, offset, writing, reader != ~0u && file_module(b, f.file) != mod);
     if (value && f.kind == UnionDecl) offset = UnionOffset;
     if (value || writing || !(f.attributes & EmbedsRecord)) return value;
     uint i = f.body;
     uint inner = read_type(b, i, false, f.file);
-    value = direct_field(b, b.functions[record_origin(b, record_id(inner))], name, offset, false);
+    f = b.functions[record_origin(b, record_id(inner))];
+    value = direct_field(b, f, field, offset, false, reader != ~0u && file_module(b, f.file) != mod);
     offset += EmbeddedOffset;
     return value;
 }
@@ -2149,6 +2254,37 @@ GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     if (word(b, i, "LOCK_EX")) return 2;
     if (word(b, i, "LOCK_NB")) return 4;
     if (word(b, i, "ENOTDIR")) return 20;
+    if (word(b, i, "ERANGE")) return 34;
+    if (word(b, i, "EWOULDBLOCK")) return 35;
+    if (word(b, i, "O_NOFOLLOW")) return 256;
+    if (word(b, i, "O_DIRECTORY")) return 1u << 20;
+    if (word(b, i, "O_CLOEXEC")) return 1u << 24;
+    if (word(b, i, "AT_FDCWD")) return uint(-2);
+    if (word(b, i, "AT_REMOVEDIR")) return 128;
+    if (word(b, i, "F_SETFD")) return 2;
+    if (word(b, i, "LOCK_SH")) return 1;
+    if (word(b, i, "LOCK_UN")) return 8;
+    if (word(b, i, "S_IFMT")) return 61440;
+    if (word(b, i, "S_IFIFO")) return 4096;
+    if (word(b, i, "S_IFDIR")) return 16384;
+    if (word(b, i, "S_IFREG")) return 32768;
+    if (word(b, i, "S_IFLNK")) return 40960;
+    if (word(b, i, "S_IRUSR")) return 256;
+    if (word(b, i, "S_IWUSR")) return 128;
+    if (word(b, i, "S_IXUSR")) return 64;
+    if (word(b, i, "SIGHUP")) return 1;
+    if (word(b, i, "SIGINT")) return 2;
+    if (word(b, i, "SIGKILL")) return 9;
+    if (word(b, i, "SIGPIPE")) return 13;
+    if (word(b, i, "SIGTERM")) return 15;
+    if (word(b, i, "SIGSTOP")) return 17;
+    if (word(b, i, "SIGTSTP")) return 18;
+    if (word(b, i, "SIGCONT")) return 19;
+    if (word(b, i, "SIGTTIN")) return 21;
+    if (word(b, i, "SIGTTOU")) return 22;
+    if (word(b, i, "SIG_UNBLOCK")) return 2;
+    if (word(b, i, "_SC_PAGESIZE")) return 29;
+    if (word(b, i, "_SC_NPROCESSORS_ONLN")) return 58;
     if (word(b, i, "MS_SYNC")) return 16;
     if (word(b, i, "PROT_READ")) return 1;
     if (word(b, i, "PROT_WRITE")) return 2;
@@ -2161,12 +2297,15 @@ GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     return ~0u;
 }
 
-// Between literal elements the lexer has already skipped whitespace and comments.
-GPU bool array_line_break(Input b, uint i) {
-    if (b.tokens[i].kind != Name && b.tokens[i].kind != Number) return false;
+GPU bool starts_line(Input b, uint i) {
     for (uint p = b.tokens[i-1].end; p < b.tokens[i].start; p++)
         if (b.src[p] == '\n') return true;
     return false;
+}
+
+// Between literal elements the lexer has already skipped whitespace and comments.
+GPU bool array_line_break(Input b, uint i) {
+    return (b.tokens[i].kind == Name || b.tokens[i].kind == Number) && starts_line(b, i);
 }
 
 // Identify a numeric initializer without consuming the next declaration.
@@ -3138,6 +3277,11 @@ GPU void index_program(Input b) {
                         if (!word(b, i, native_field_name(record, j)) ||
                             underlying_integer(integer_type(b, i+1)) != native_field_type(record, j)) return fail(b, i, 3);
                         i += 2;
+                    }
+                    if (record == CStat) { // st_qspare [2]i64
+                        if (!word(b, i, "st_qspare") || t[i+1].kind != '[' || !word(b, i+2, "2") ||
+                            t[i+3].kind != ']' || !word(b, i+4, "i64")) return fail(b, i, 3);
+                        i += 5;
                     }
                     if (t[i].kind != '}') return fail(b, i, 3);
                     i++;

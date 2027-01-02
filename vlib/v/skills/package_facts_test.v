@@ -104,7 +104,11 @@ fn test_install_help_matches_install_topic() {
 	assert topic.exit_code == 0, topic.output
 	assert topic.output.contains('--once')
 	for option in ['--help', '-h'] {
-		result := os.exec([@VEXE, '-no-prod-options', 'install', option])
+		// With CI, VPM logs to the console.
+		result := cmdexec.run_in_merged_with_env(@VEXE, ['-no-prod-options', 'install', option], '', {
+			'CI':        ''
+			'VPM_DEBUG': ''
+		})
 		assert result.exit_code == 0, result.output
 		assert result.output == topic.output
 	}
@@ -162,7 +166,9 @@ fn test_outdated_omits_only_local_commits() ! {
 	os.exec_opt(['git', 'clone', '-q', origin, checkout])!
 	os.exec_opt(['git', '-C', checkout, ...commit, 'local'])!
 	env := {
-		'VMODULES': store
+		'CI':        ''
+		'VMODULES':  store
+		'VPM_DEBUG': ''
 	}
 	args := ['-no-prod-options', 'outdated']
 	ahead := cmdexec.run_in_merged_with_env(@VEXE, args, root, env)

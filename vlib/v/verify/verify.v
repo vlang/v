@@ -778,6 +778,9 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	}
 	mut store := ArrayStore{}
 	g.translate_statement(id, node, mut state, mut store)!
+	if g.memory_epoch == before + 2 && g.snapshots.len > 0 {
+		g.keep_byte_pop_tail(node, before, state)
+	}
 	if before != g.memory_epoch && g.mutable_array_roots.len > 0 {
 		g.keep_array_lengths_after_call(node, before, mut state)
 	}

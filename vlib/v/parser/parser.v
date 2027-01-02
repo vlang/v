@@ -1128,7 +1128,16 @@ fn (mut p Parser) cast_value_expr() flat.NodeId {
 	if p.tok == .rpar {
 		return p.add(flat.NodeKind.empty)
 	}
-	return p.expr(.lowest)
+	value := p.expr(.lowest)
+	p.skip_trailing_comma()
+	return value
+}
+
+// skip_trailing_comma skips the `,` that may follow the only argument of a cast or a `dump`.
+fn (mut p Parser) skip_trailing_comma() {
+	if p.tok == .comma && p.peek() == .rpar {
+		p.next()
+	}
 }
 
 // is_receiver_generic_param reports whether `name` is a generic parameter of the
@@ -9684,6 +9693,11 @@ fn (mut p Parser) embed_file_payload(apath string, compression_type string, sour
 	if !p.embed_file_payload_is_embedded() {
 		return none
 	}
+	if apath.len > 0 {
+		// The payload has no runtime apath. Reuse the template input marker, so that dependency
+		// lists and file watchers still track the source file, also while it is missing.
+		p.add_node(flat.veb_template_input_node(apath))
+	}
 	if apath.len == 0 || !os.is_file(apath) {
 		p.record_diagnostic_span('cannot embed file "${apath}": not a regular file', source_start, p.prev_tok_end)
 		return none
@@ -9691,11 +9705,6 @@ fn (mut p Parser) embed_file_payload(apath string, compression_type string, sour
 	mut bytes := os.read_bytes(apath) or {
 		p.record_diagnostic_span('cannot embed file "${apath}": ${err.msg()}', source_start, p.prev_tok_end)
 		return none
-	}
-	if p.prefs.target.arch == 'wasm32' {
-		// The payload has no runtime apath. Reuse the template input marker
-		// so dependency lists and file watchers still track the source file.
-		p.add_node(flat.veb_template_input_node(apath))
 	}
 	mut payload_bytes := bytes
 	mut stored_compression := 'none'
@@ -18629,6 +18638,7 @@ fn (mut p Parser) dump_expr() flat.NodeId {
 	} else {
 		p.expr(.lowest)
 	}
+	p.skip_trailing_comma()
 	if p.current_token_is_newline_semicolon() && p.peek_is(.rpar) {
 		p.next()
 	}

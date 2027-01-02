@@ -236,7 +236,8 @@ fn (s &FileServer) serve_file(req Request, name string) Response {
 	mut byte_range := ParsedByteRange{
 		status: .full
 	}
-	if range_value := req.header.get(.range) {
+	range_value := req.header.get(.range) or { '' }
+	if range_value != '' && if_range_holds(req.header.get(.if_range) or { '' }, etag) {
 		byte_range = parse_range_header(range_value, u64(data.len))
 		match byte_range.status {
 			.unsatisfiable {
@@ -371,6 +372,14 @@ fn etag_matches(if_none_match string, etag string) bool {
 		}
 	}
 	return false
+}
+
+// if_range_holds reports whether a Range header applies. An If-Range value must
+// be the current strong entity tag. Dates never match, because this server sends
+// no Last-Modified header.
+fn if_range_holds(if_range string, etag string) bool {
+	value := if_range.trim_space()
+	return value == '' || (value == etag && !etag.starts_with('W/'))
 }
 
 fn etag_opaque(etag string) string {
