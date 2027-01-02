@@ -8906,7 +8906,7 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 			// and not a module of that name. The method lookup checks a call itself.
 			receiver_id := tc.a.child(generic_base_node, 0)
 			if tc.a.node(receiver_id).kind != .call {
-				tc.check_node(receiver_id)
+				tc.check_storage_path_base_node(receiver_id)
 			}
 			tc.register_synth_type(id, method_type)
 			return

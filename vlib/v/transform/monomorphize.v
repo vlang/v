@@ -685,36 +685,72 @@ fn (mut t Transformer) cloned_generic_method_value_key(node Node, module_name st
 	mut best_rank := max_int
 	for key in keys {
 		decl := decls[key] or { continue }
-		rank := t.generic_receiver_method_rank(receiver_type, decl, module_name) or { continue }
-		if rank < best_rank {
+		found := t.exact_method_value_receiver(receiver_type, decl, module_name) or { continue }
+		if found.rank < best_rank {
 			best = key
-			best_rank = rank
+			best_rank = found.rank
 			// Its own method: no other one can come before it.
-			if rank == 0 { break }
+			if found.rank == 0 { break }
 		}
 	}
 	return if best == '' { none } else { best }
 }
 
-// generic_receiver_method_rank orders the generic methods of one name that a value of
-// `receiver_type_id` has: the lowest rank is the method that the value selects. Its own method
-// comes before that of the type it is an alias of, and both before one of an embedded struct.
-fn (t &Transformer) generic_receiver_method_rank(receiver_type_id u32, decl GenericFnDecl, module_name string) ?int {
-	found := t.generic_method_value_declaring_receiver(receiver_type_id, decl, module_name)?
-	declared := source_type_id(generic_fn_decl_base_value(decl.node.value).all_before_last('.'))
-	declared_type := t.generic_receiver_spelling(declared, decl.module)
-	mut current := t.generic_receiver_spelling(t.trim_all_pointer_type(transform_unshared_receiver_type(found.typ)),
-		module_name)
-	for distance in 0 .. 16 {
-		rank := found.path.len * 32 + distance * 2
-		if current == declared_type { return rank }
-		if unqualified_type(current) == unqualified_type(declared_type) { return rank + 1 }
-		target := t.tc.type_aliases.type_id(current) or { break }
-		current = t.generic_receiver_spelling(t.trim_all_pointer_type(target), module_name)
+// exact_method_value_receiver returns the receiver type of `decl` that a value of
+// `receiver_type_id` has: its own type, a type that it is an alias of, or the same of a struct
+// that it embeds, the nearest first. Types are compared with their modules. The lowest rank
+// belongs to the method that the value selects.
+fn (t &Transformer) exact_method_value_receiver(receiver_type_id u32, decl GenericFnDecl, module_name string) ?GenericMethodValueReceiver {
+	declared := t.generic_receiver_spelling(source_type_id(generic_fn_decl_base_value(decl.node.value).all_before_last('.')),
+		decl.module)
+	mut pending := [t.trim_all_pointer_type(transform_unshared_receiver_type(t.trimmed_type_id(receiver_type_id)))]
+	mut modules := [module_name]
+	mut paths := [][]FieldInfo{}
+	paths << []FieldInfo{}
+	mut seen := map[u32]bool{}
+	for next := 0; next < pending.len; next++ {
+		path := paths[next]
+		mut owner := modules[next]
+		mut current := pending[next]
+		for distance in 0 .. 16 {
+			spelling := t.generic_receiver_spelling(current, owner)
+			if spelling == declared {
+				return GenericMethodValueReceiver{
+					typ:  current
+					path: path
+					rank: path.len * 16 + distance
+				}
+			}
+			syntax := source_type_syntax(current)
+			target := if syntax.generic_app_valid() {
+				t.expand_generic_type_alias(current) or { break }
+			} else {
+				// The alias of a module is also known by its bare name, which can be that of a
+				// struct of the program.
+				if !is_dotted_type(spelling) && spelling in t.tc.structs { break }
+				t.tc.type_aliases.type_id(spelling) or { break }
+			}
+			owner = if is_dotted_type(spelling) {
+				source_type_name(source_type_syntax(spelling).qualifier())
+			} else {
+				''
+			}
+			current = t.method_value_receiver_text(t.trim_all_pointer_type(target), owner)
+		}
+		if current in seen { continue }
+		seen[current] = true
+		info := t.lookup_struct_info(current) or { continue }
+		for field in info.fields {
+			if !t.is_embedded_field(field) { continue }
+			field_type := if field.raw_typ != 0 { field.raw_typ } else { field.typ }
+			pending << t.method_value_receiver_text(t.trim_all_pointer_type(field_type), info.module)
+			modules << info.module
+			mut field_path := path.clone()
+			field_path << field
+			paths << field_path
+		}
 	}
-	// The method of an alias whose base this type is. It is only right for a value whose
-	// alias was resolved already.
-	return max_int - 1
+	return none
 }
 
 // generic_receiver_spelling is the base of a receiver type, qualified by the module that
@@ -725,36 +761,51 @@ fn (t &Transformer) generic_receiver_spelling(type_id u32, module_name string) u
 	unlocked := source_type_syntax(base).main_unlocked()
 	if unlocked != base || is_dotted_type(base) || !qualifies_names(module_name) { return unlocked }
 	qualified := type_in_module(module_name, base)
-	return if t.type_authority_has(qualified) || t.tc.type_aliases.contains(qualified) {
-		qualified
+	return if t.type_authority_has(qualified) { qualified } else { base }
+}
+
+// method_value_receiver_text spells a type that the module `owner` names so that it is the
+// same type in the module that is transformed.
+fn (t &Transformer) method_value_receiver_text(type_id u32, owner string) u32 {
+	base := generic_receiver_match_base(type_id)
+	mut spelling := t.generic_receiver_spelling(type_id, owner)
+	if !is_dotted_type(spelling) && qualifies_names(t.cur_module)
+		&& t.type_authority_has(type_in_module(t.cur_module, spelling)) {
+		spelling = type_in_module('main', spelling)
+	}
+	if spelling == base { return type_id }
+	syntax := source_type_syntax(type_id)
+	return if syntax.generic_app_valid() {
+		flat.source_type_composition_two(.concat, spelling, syntax.generic_app_legacy_suffix())
 	} else {
-		base
+		spelling
 	}
 }
 
 struct GenericMethodValueReceiver {
 	typ  u32
 	path []FieldInfo
+	rank int
 }
 
 // generic_method_value_declaring_receiver follows concrete embedded fields
 // so a generic wrapper retains the declaring receiver's substituted arguments.
 fn (t &Transformer) generic_method_value_declaring_receiver(receiver_type_id u32, decl GenericFnDecl, module_name string) ?GenericMethodValueReceiver {
+	if exact := t.exact_method_value_receiver(receiver_type_id, decl, module_name) { return exact }
 	mut pending := [receiver_type_id]
 	mut paths := [][]FieldInfo{}
 	paths << []FieldInfo{}
 	mut seen := map[u32]bool{}
-	// Level by level: the receiver nearest to the value declares the method.
-	for next := 0; next < pending.len; next++ {
-		current := t.trim_all_pointer_type(t.trimmed_type_id(pending[next]))
-		path := paths[next]
+	for pending.len > 0 {
+		current := t.trim_all_pointer_type(t.trimmed_type_id(pending.pop()))
+		path := paths.pop()
 		if current in seen { continue }
 		seen[current] = true
 		if t.generic_receiver_decl_matches_type(current, decl, module_name) {
 			return GenericMethodValueReceiver{ typ: current, path: path }
 		}
 		info := t.lookup_struct_info(current) or { continue }
-		for field in info.fields {
+		for field in info.fields.reverse() {
 			if t.is_embedded_field(field) {
 				field_type := (if field.raw_typ != 0 {
 					field.raw_typ
@@ -762,11 +813,7 @@ fn (t &Transformer) generic_method_value_declaring_receiver(receiver_type_id u32
 					field.typ
 				})
 				syntax := source_type_syntax(field_type)
-				spelling := t.generic_receiver_spelling(field_type, info.module)
-				pending << if !syntax.generic_app_valid() && t.tc.type_aliases.contains(spelling) {
-					// An embedded alias can have its own methods.
-					spelling
-				} else if syntax.generic_app_valid() {
+				pending << if syntax.generic_app_valid() {
 					flat.source_type_composition_two(.concat, t.normalize_type_in_module(syntax.generic_app_base(), info.module), syntax.generic_app_legacy_suffix())
 				} else {
 					t.normalize_type_in_module(field_type, info.module)
@@ -8819,20 +8866,6 @@ fn (mut t Transformer) unshadowed_generic_call_decl_key(id NodeId, node Node, ca
 				return key
 			}
 		}
-		// Several types can declare the method: the type of the value as it was written, which
-		// can be an alias, tells which one it selects.
-		mut ranked_type := base_type
-		if method_keys.len > 1 {
-			written_type := t.generic_call_arg_type_for_inference(base_id)
-			if written_type != 0 && !t.generic_arg_is_unresolved(written_type) {
-				ranked_type = written_type
-				if written_type !in receiver_types {
-					receiver_types << written_type
-				}
-			}
-		}
-		mut best_key := ''
-		mut best_rank := max_int
 		for key in method_keys {
 			if decl := decls[key] {
 				mut receiver_matches := false
@@ -8850,18 +8883,9 @@ fn (mut t Transformer) unshadowed_generic_call_decl_key(id NodeId, node Node, ca
 				if !receiver_matches || !t.generic_call_arg_count_matches_decl(node, decl) {
 					continue
 				}
-				if method_keys.len == 1 { return key }
-				rank := t.generic_receiver_method_rank(ranked_type, decl, module_name) or {
-					max_int - 1
-				}
-				if rank < best_rank {
-					best_key = key
-					best_rank = rank
-					if rank == 0 { break }
-				}
+				return key
 			}
 		}
-		if best_key != '' { return best_key }
 	}
 	return none
 }
@@ -8877,15 +8901,6 @@ fn (t &Transformer) generic_receiver_decl_matches_type(base_type_id u32, decl Ge
 	if decl_receiver == 0 { return false }
 	clean_base := generic_receiver_match_base(t.trim_pointer_type(transform_unshared_receiver_type(base_type_id)))
 	if clean_base == 0 { return false }
-	// A type that the program declares has the methods that the program declares for it, also
-	// when it is an alias of a module's type, `type Box = lib.Box`, or has the name of one.
-	if !qualifies_names(decl.module) && !isnil(t.tc)
-		&& unqualified_type(clean_base) == decl_receiver
-		&& t.generic_receiver_spelling(clean_base, module_name) == decl_receiver
-		&& (t.tc.type_aliases.contains(decl_receiver)
-			|| source_type_syntax(clean_base).main_unlocked() != clean_base) {
-		return true
-	}
 	call_qualified := t.normalize_type_in_module(clean_base, module_name)
 	decl_qualified := t.normalize_type_in_module(decl_receiver, decl.module)
 	qualified_call_base := generic_receiver_match_base(call_qualified)

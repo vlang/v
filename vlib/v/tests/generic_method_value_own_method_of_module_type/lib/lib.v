@@ -23,7 +23,7 @@ pub fn (o Other) names[U](u U) string {
 	return 'lib other ${u}'
 }
 
-pub fn call_and_value[R, T](r R, x T) string {
+pub fn value_of[R, T](r R, x T) string {
 	f := r.names[T]
-	return f(x) + '|' + r.names[T](x) + '|' + r.names(x)
+	return f(x)
 }
