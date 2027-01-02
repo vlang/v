@@ -11175,6 +11175,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 			// The module in `mod.clone()` must not become a constant or function `mod`.
 			old_in_selector_base := t.in_selector_base
 			t.in_selector_base = old_in_selector_base || t.selector_base_names_import(base_id)
+			pending_start := t.pending_stmts.len
 			new_base := t.transform_expr(base_id)
 			t.in_selector_base = old_in_selector_base
 			new_base_type_id := t.node_type(new_base)
@@ -11199,9 +11200,13 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 				}
 				return t.try_lower_array_method_call(call_id, new_node)
 			}
+			// The receiver is not an array, so it is transformed again below. The statements before it,
+			// such as a call whose arguments are freed after it, must not run twice.
+			t.pending_stmts.trim(pending_start)
 		}
 	}
 	if fn_node.value == 'str' && base_node.kind == .call {
+		pending_start := t.pending_stmts.len
 		new_base := t.transform_expr(base_id)
 		mut new_base_type := t.node_type(new_base)
 		if alias_type := t.array_alias_stringify_type(new_base_type) {
@@ -11222,6 +11227,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 			if stringify_type_has_generic_placeholder(new_base_type) { return none }
 			return t.lower_map_str(new_base, new_base_type)
 		}
+		t.pending_stmts.trim(pending_start)
 	}
 	mut clean_base_type := (if is_pointer_type(base_type) {
 		raw_base(base_type)
