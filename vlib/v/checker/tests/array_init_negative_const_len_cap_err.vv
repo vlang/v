@@ -1,0 +1,21 @@
+type Ints = []int
+
+const size = -2
+const diff = 1 - 5
+const pos = 2
+
+fn main() {
+	_ = []int{len: size}
+	_ = []int{cap: size}
+	_ = chan int{cap: size}
+	_ = []int{len: diff}
+	_ = []int{cap: diff}
+	_ = []int{len: -pos}
+	_ = []int{cap: -pos}
+	_ = []int{len: size * 2}
+	_ = []int{cap: (-4) / 2}
+	_ = []int{len: i16(-1)}
+	_ = []int{cap: int(i16(-1))}
+	_ = Ints{len: size}
+	_ = Ints{cap: -1}
+}

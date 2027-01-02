@@ -4698,6 +4698,30 @@ fn (mut tc TypeChecker) nocopy_fresh_initializer(id flat.NodeId) bool {
 	return tc.a.node(tc.unwrap_paren_expr_id(tc.a.child(ret, 0))).kind == .struct_init
 }
 
+// expr_is_negative_const_int reports whether `id` is a compile-time constant
+// signed integer expression that faithfully evaluates to a negative value.
+fn (tc &TypeChecker) expr_is_negative_const_int(id flat.NodeId, typ &Type) bool {
+	if type_is_unsigned_integer(typ) || tc.cast_null_expr_has_runtime_ident(id) {
+		return false
+	}
+	value := tc.const_int_expr(id, tc.cur_module, []string{}) or { return false }
+	if value >= 0 {
+		return false
+	}
+	// The signed evaluator preserves division but ignores integer cast widths.
+	// Require a lossless conversion before trusting a cast expression.
+	if !tc.attribute_schema_int_default_is_faithful(id, tc.cur_module, []) {
+		mut budget := ConstIntBudget{
+			left: const_int_max_work
+		}
+		checked := tc.const_int_sure(id, true, tc.cur_file, true, mut budget) or { return false }
+		if budget.found || checked.value >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // check_channel_init_fields validates a `chan T{cap: ...}` initializer. Only
 // `cap` is accepted, and its value must be a non-negative integer.
 fn (mut tc TypeChecker) check_channel_init_fields(node flat.Node) {
@@ -4724,25 +4748,9 @@ fn (mut tc TypeChecker) check_channel_init_fields(node flat.Node) {
 			}
 			continue
 		}
-		if type_is_unsigned_integer(typ) || tc.cast_null_expr_has_runtime_ident(value_id) {
-			continue
+		if tc.expr_is_negative_const_int(value_id, typ) {
+			tc.record_error(.assignment_mismatch, 'channel cap can not be negative', value_id)
 		}
-		cap_value := tc.const_int_expr(value_id, tc.cur_module, []string{}) or { continue }
-		if cap_value >= 0 {
-			continue
-		}
-		// The signed evaluator preserves division but ignores integer cast widths.
-		// Require a lossless conversion before trusting a cast expression.
-		if !tc.attribute_schema_int_default_is_faithful(value_id, tc.cur_module, []) {
-			mut budget := ConstIntBudget{
-				left: const_int_max_work
-			}
-			checked := tc.const_int_sure(value_id, true, tc.cur_file, true, mut budget) or { continue }
-			if budget.found || checked.value >= 0 {
-				continue
-			}
-		}
-		tc.record_error(.assignment_mismatch, 'channel cap can not be negative', value_id)
 	}
 }
 
@@ -4849,6 +4857,13 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 			}
 			tc.check_node_with_expected_context(value_id, expected)
 			actual := tc.resolve_expr(value_id, expected)
+			if field.value in ['len', 'cap'] {
+				typ := unalias_type(tc.mut_param_expr_base(value_id, actual) or { actual })
+				if typ.is_integer() && tc.expr_is_negative_const_int(value_id, typ) {
+					tc.record_error(.assignment_mismatch, 'array ${field.value} can not be negative',
+						value_id)
+				}
+			}
 			if actual is Unknown || tc.expr_compatible(value_id, actual, expected) {
 				continue
 			}
