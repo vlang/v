@@ -5499,7 +5499,7 @@ fn (mut p Parser) parse_comptime_if() flat.NodeId {
 					children_count: 1
 				}, expr)
 			}
-			return p.parse_comptime_match(false, false)
+			return p.parse_comptime_match(false, false, dollar_start)
 		}
 		if p.tok == .name && p.lit == 'compile_error' {
 			return p.parse_compile_error_stmt(dollar_start)
@@ -5929,7 +5929,7 @@ fn (mut p Parser) parse_top_level_comptime_if() flat.NodeId {
 					children_count: 1
 				}, expr)
 			}
-			return p.parse_comptime_match(true, false)
+			return p.parse_comptime_match(true, false, dollar_start)
 		}
 		if p.tok == .name && p.lit == 'compile_error' {
 			return p.parse_top_level_compile_error(dollar_start)
@@ -6030,7 +6030,7 @@ fn (mut p Parser) defer_comptime_branch_constants(previous map[string]string) {
 // parse_comptime_match desugars `$match subj { pat1 { ... } pat2, pat3 { ... } $else { ... } }`
 // into the equivalent `$if subj is pat1 { ... } $else $if ... $else { ... }` chain, reusing
 // the comptime-if machinery (deferral, monomorph-time folding).
-fn (mut p Parser) parse_comptime_match(is_top_level bool, is_expr bool) flat.NodeId {
+fn (mut p Parser) parse_comptime_match(is_top_level bool, is_expr bool, dollar_start int) flat.NodeId {
 	p.next() // skip 'match'
 	explicit_mut := p.tok == .key_mut || (p.tok == .name && p.lit == 'mut')
 	if explicit_mut {
@@ -6046,18 +6046,19 @@ fn (mut p Parser) parse_comptime_match(is_top_level bool, is_expr bool) flat.Nod
 	p.check(.lcbr)
 	if subject_is_literal && !explicit_mut {
 		return p.parse_known_comptime_match_value(subject, is_top_level, is_expr,
-			!subject_is_pseudo)
+			!subject_is_pseudo, dollar_start)
 	}
 	subject_is_unresolved_local := p.is_local_binding(subject)
 		&& subject !in p.comptime_local_values
 	if !explicit_mut && !subject_is_unresolved_local && !p.is_local_binding(subject) {
 		if value := p.comptime_value(subject) {
-			return p.parse_known_comptime_match_value(value, is_top_level, is_expr, true)
+			return p.parse_known_comptime_match_value(value, is_top_level, is_expr, true,
+				dollar_start)
 		}
 	}
 	if !explicit_mut && subject.starts_with('@') {
 		return p.parse_known_comptime_match_value(p.resolve_comptime_at_values(subject), is_top_level,
-			is_expr, false)
+			is_expr, false, dollar_start)
 	}
 	mut branch_patterns := [][]string{}
 	mut blocks := []flat.NodeId{}
@@ -6144,6 +6145,11 @@ fn (mut p Parser) parse_comptime_match(is_top_level bool, is_expr bool) flat.Nod
 		result = p.comptime_if_node(conds[i], blocks[i], result)
 	}
 	if int(result) < 0 {
+		if is_expr {
+			p.record_diagnostic_span('`$match` expression needs a value in the selected branch or an `$else` fallback',
+				dollar_start, dollar_start + 6)
+			return p.add(flat.NodeKind.empty)
+		}
 		return flat.empty_node
 	}
 	p.a.nodes[int(result)].payload = flat.node_payload(match_metadata)
@@ -6193,7 +6199,7 @@ fn (mut p Parser) parse_comptime_match_subject() (string, bool) {
 	return name, false
 }
 
-fn (mut p Parser) parse_known_comptime_match_value(value string, is_top_level bool, is_expr bool, report_condition_notices bool) flat.NodeId {
+fn (mut p Parser) parse_known_comptime_match_value(value string, is_top_level bool, is_expr bool, report_condition_notices bool, dollar_start int) flat.NodeId {
 	mut result := flat.empty_node
 	mut matched := false
 	for p.tok != .rcbr && p.tok != .eof {
@@ -6262,6 +6268,11 @@ fn (mut p Parser) parse_known_comptime_match_value(value string, is_top_level bo
 		}
 	}
 	p.check(.rcbr)
+	if is_expr && result == flat.empty_node {
+		p.record_diagnostic_span('`$match` expression needs a value in the selected branch or an `$else` fallback',
+			dollar_start, dollar_start + 6)
+		return p.add(flat.NodeKind.empty)
+	}
 	return result
 }
 
@@ -9133,7 +9144,7 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 		if p.prefs.is_fmt {
 			return p.parse_formatter_comptime_match(dollar_pos)
 		}
-		return p.parse_comptime_match(false, true)
+		return p.parse_comptime_match(false, true, dollar_pos)
 	}
 	if p.tok == .name && p.lit == 'd' {
 		p.next()

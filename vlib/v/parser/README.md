@@ -68,6 +68,8 @@ even when a local variable has the same name. This applies to `$if` statements a
 
 A `$if` expression needs a selected branch. Use `$else` to supply a fallback value.
 
+A `$match` expression also needs a selected branch with a value. Use `$else` to supply a fallback.
+
 A struct field can escape a keyword with `@`, as in `@type int`. A bare `@` is invalid.
 
 Map values cannot start with `)` or `]`. A comparison operator such as `==` cannot start a
