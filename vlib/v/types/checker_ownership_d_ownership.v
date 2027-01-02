@@ -16223,7 +16223,24 @@ fn (tc &TypeChecker) ownership_expr_reads_borrowed_local(id flat.NodeId) bool {
 fn (tc &TypeChecker) ownership_expr_projects_borrowed_local(id flat.NodeId) bool {
 	clean_id := tc.ownership_unwrap_expr(id)
 	return tc.valid_node_id(clean_id) && tc.a.node(clean_id).kind != .ident
-		&& tc.ownership_expr_reads_borrowed_local(clean_id)
+		&& (tc.ownership_expr_reads_borrowed_local(clean_id)
+			|| tc.ownership_expr_projects_borrowing_guard(clean_id))
+}
+
+// ownership_expr_projects_borrowing_guard is true if `id` reads a field or an element of the
+// variable of a guard, such as `item.parts[0]` in `if item := option { ... }`, that borrows its
+// value from the option.
+fn (tc &TypeChecker) ownership_expr_projects_borrowing_guard(id flat.NodeId) bool {
+	mut cur := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(cur) || tc.a.node(cur).kind == .ident { return false }
+	for tc.valid_node_id(cur) && tc.a.node(cur).kind in [.selector, .index]
+		&& tc.a.node(cur).value != 'range' && tc.a.node(cur).children_count > 0 {
+		cur = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(cur), 0))
+	}
+	if !tc.valid_node_id(cur) || tc.a.node(cur).kind != .ident { return false }
+	name := tc.a.node(cur).value
+	st := tc.ownership
+	return name !in st.owned_vars && '${st.cur_fn}\x01${name}' in st.autofree_guard_sources
 }
 
 // ownership_param_element_needs_owner reports whether the local `name` has other values than
@@ -17915,20 +17932,31 @@ fn (mut tc TypeChecker) ownership_mark_autofree_local_copy(lhs_name string, rhs_
 	// moves the local into its container, which then frees it.
 	// A `@[manualfree]` body releases its values itself, so a copy would leave an owner
 	// that nothing frees.
-	if tc.ownership_cur_fn_is_manualfree() || lhs_name == rhs_name || rhs_name.contains('[')
+	if tc.ownership_cur_fn_is_manualfree() || lhs_name == rhs_name
 		|| lhs_name.contains_any('.[') || !tc.name_has_local_binding(lhs_name)
 		|| tc.ident_is_global_binding(lhs_name) {
 		return false
 	}
-	clean_id := tc.ownership_unwrap_expr(rhs_id)
+	mut clean_id := tc.ownership_unwrap_expr(rhs_id)
 	if !tc.valid_node_id(clean_id) {
 		return false
 	}
+	// `a := ?T(b)` wraps `b` in an option, which is copied as `b` would be.
+	wrapper_id := clean_id
+	if tc.a.node(clean_id).kind == .cast_expr && tc.a.node(clean_id).children_count > 0
+		&& unalias_type(tc.resolve_type(clean_id)) is OptionType {
+		clean_id = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(clean_id), 0))
+		if !tc.valid_node_id(clean_id) { return false }
+	}
+	is_wrapped := wrapper_id != clean_id
+	if rhs_name.contains('[') && !is_wrapped { return false }
 	if tc.ownership_alias_takes_over_local(lhs_name, clean_id, rhs_name) { return false }
 	// A field of a local (`a := b.f`) is copied too: `b.f` stays usable, and `b` still
 	// frees it.
 	clean_kind := tc.a.nodes[int(clean_id)].kind
-	if clean_kind != .ident && (clean_kind != .selector || !rhs_name.contains('.')
+	is_wrapped_element := is_wrapped && clean_kind == .index
+		&& tc.a.nodes[int(clean_id)].value != 'range'
+	if clean_kind != .ident && !is_wrapped_element && (clean_kind != .selector || !rhs_name.contains('.')
 		|| !tc.name_has_local_binding(rhs_name.all_before('.'))
 		|| tc.ident_is_global_binding(rhs_name.all_before('.'))) {
 		return false
@@ -17961,7 +17989,7 @@ fn (mut tc TypeChecker) ownership_mark_autofree_local_copy(lhs_name string, rhs_
 	}
 	mut st := tc.ownership_state()
 	st.borrowed_projection_actions[int(rhs_id)] = .clone_value
-	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	st.borrowed_projection_actions[int(wrapper_id)] = .clone_value
 	// `a = b` where `a` is an option (`?T`) wraps the copy, so `a` is dropped as the option.
 	owned_type := if unalias_type(lhs_type) is OptionType { lhs_type } else { typ }
 	tc.ownership_mark_owned(lhs_name, owned_type, assign_id)
