@@ -15481,9 +15481,9 @@ fn (mut tc TypeChecker) collect_selected_file_fn_body_called_fns(node &flat.Node
 			tc.selected_file_resolve_context_changed()
 		}
 	}
-	for child_id in tc.a.children_of(node) {
-		if tc.a.node(child_id).kind != .param {
-			tc.collect_selected_file_node_called_fns(child_id)
+	for i in 0 .. node.children_count {
+		if tc.a.child_node(node, i).kind != .param {
+			tc.collect_selected_file_node_called_fns(tc.a.child(node, i))
 		}
 	}
 	tc.pop_scope()
@@ -15567,7 +15567,9 @@ fn (mut tc TypeChecker) collect_selected_file_node_called_fns(id flat.NodeId) {
 		else {}
 	}
 
-	for child_id in tc.a.children_of(node) {
+	// By index: a slice of the children for every node of every body adds up.
+	for i in 0 .. node.children_count {
+		child_id := tc.a.child(node, i)
 		// A literal leaf names no function: its visit would only match its kind.
 		if int(child_id) >= 0 && int(child_id) < tc.a.nodes.len
 			&& selected_file_walk_skips_leaf(tc.a.node(child_id)) {
