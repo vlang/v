@@ -3751,7 +3751,10 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 	if result_elem_type == 0 {
 		result_elem_type = t.reliable_stringify_type(map_expr_id)
 	}
-	if t.smartcast_stack.len > 0 && map_fn_name.len == 0 && !map_expr_is_fn_value
+	// Checking has settled the result type of a plain function; an instance of a generic
+	// one has the declared option type of the narrowed value.
+	if t.active_specialization_args.ids.len > 0 && t.smartcast_stack.len > 0
+		&& map_fn_name.len == 0 && !map_expr_is_fn_value
 		&& !map_callback_allocates_closure && t.is_optional_type_name(result_elem_type) {
 		unwrapped_src := t.unwrap_parens(mapped_source)
 		contexts := t.smartcasts_for_expr(unwrapped_src)

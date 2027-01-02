@@ -470,3 +470,128 @@ fn test_smartcast_option_fn_as_array_callback() {
 		assert [1, 2, 3].count(o) == 2
 	}
 }
+
+fn suffix_in_loop(xs []string, sep ?string) []string {
+	mut out := []string{}
+	mut s := sep
+	if s != none {
+		for x in xs {
+			out << [x].map(it + s)
+			r := [x].map(s + it)
+			out << r
+			l := [x].map(|v| v + s)
+			out << l
+			s = s + '-'
+		}
+	}
+	return out
+}
+
+fn suffix_with_closure_local(xs []string, sep ?string) []string {
+	mut out := []string{}
+	if sep != none {
+		for x in xs {
+			r := [x].map(it + sep)
+			out << r
+			f := fn () int {
+				mut sep := 1
+				sep = 2
+				return 3
+			}
+			out << f().str()
+		}
+	}
+	return out
+}
+
+struct LoopHolder {
+	text string
+}
+
+fn wrap_text(s string) string {
+	return '<' + s + '>'
+}
+
+fn test_option_operand_written_later_in_loop_is_unwrapped_in_map() {
+	assert suffix_in_loop(['a', 'b'], '!') == ['a!', '!a', 'a!', 'b!-', '!-b', 'b!-']
+	assert suffix_in_loop(['a'], none) == []
+	assert suffix_with_closure_local(['x'], '!') == ['x!', '3']
+
+	mut seen := []string{}
+	mut s := ?string('xy')
+	if s != none {
+		for _ in 0 .. 2 {
+			lens := ['a'].map(s.len)
+			upper := ['a'].map(s.to_upper())
+			called := ['a'].map(wrap_text(s))
+			text := ['a'].map('${it}${s}')
+			bytes := ['a'].map(s[0])
+			holders := ['a'].map(LoopHolder{ text: s })
+			less := ['a'].map(it < s)
+			same := ['xy'].filter(it == s)
+			branch := ['a'].map(if it == 'a' { s } else { it })
+			seen << '${lens[0]} ${upper[0]} ${called[0]} ${text[0]} ${bytes[0]} ${holders[0].text} ${less[0]} ${same.len} ${branch[0]}'
+			s = s + 'z'
+		}
+	}
+	assert seen == ['2 XY <xy> axy 120 xy true 1 xy', '3 XYZ <xyz> axyz 120 xyz true 0 xyz']
+}
+
+fn test_int_option_operand_written_later_in_loop_is_unwrapped_in_map() {
+	mut seen := []int{}
+	mut n := ?int(1)
+	if n != none {
+		for _ in 0 .. 2 {
+			shifted := [4].map(it << n)
+			masked := [4].map(it | n)
+			negated := [4].map(-n)
+			inverted := [4].map(~n)
+			seen << shifted
+			seen << masked
+			seen << negated
+			seen << inverted
+			n = n + 1
+		}
+	}
+	assert seen == [8, 5, -1, -2, 16, 6, -2, -3]
+}
+
+fn write_after_guard_goto_nested_label(o ?int) []int {
+	mut seen := []int{}
+	mut cur := o
+	mut k := 0
+	if cur != none {
+		if seen.len < 5 {
+			again:
+			k++
+		}
+		r := [0].map(cur)
+		seen << first_value(r)
+		if k < 2 {
+			cur = none
+			unsafe {
+				goto again
+			}
+		}
+	}
+	return seen
+}
+
+fn test_option_written_before_goto_to_nested_label_stays_optional() {
+	assert write_after_guard_goto_nested_label(1) == [1, -1]
+}
+
+fn test_loop_label_without_goto_keeps_the_narrowing() {
+	mut seen := []int{}
+	o := ?int(4)
+	if o != none {
+		outer: for _ in 0 .. 2 {
+			for {
+				r := [0].map(o)
+				seen << r
+				continue outer
+			}
+		}
+	}
+	assert seen == [4, 4]
+}

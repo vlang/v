@@ -9506,17 +9506,50 @@ fn (t &Type) is_meta_type() bool {
 }
 
 // option_ident_smartcast_type returns the narrowed type for an option identifier
-// only when its narrowing still holds (see option_narrowing_holds), so a stale
-// entry in `tc.smartcasts` restored after a branch write cannot be cached.
+// only when its guard still holds where it is read, so a stale entry in
+// `tc.smartcasts` restored after a branch write cannot be cached. The result of an
+// array callback, `xs.map(o)`, can also be a plain option, so there the guard has to
+// hold for every run of the read. Any other read was checked as the unwrapped value.
 fn (tc &TypeChecker) option_ident_smartcast_type(id flat.NodeId, name string) ?Type {
 	smart_type := tc.smartcast_type(id)?
-	return if tc.option_narrowing_holds(id, name) { smart_type } else { none }
+	tc.begin_name_write_query(id, name)
+	holds := if tc.is_array_dsl_result(id) {
+		tc.option_narrowing_holds(id, name)
+	} else {
+		tc.option_guard_reaches(id, name, flat.empty_node)
+	}
+	tc.end_name_write_query()
+	return if holds { smart_type } else { none }
+}
+
+// is_array_dsl_result reports whether `id` itself is the callback result of an inline
+// array method, as in `xs.map(o)`, `xs.map((o))` and `xs.map(|x| o)`.
+fn (tc &TypeChecker) is_array_dsl_result(id flat.NodeId) bool {
+	mut current := id
+	mut parent_id := tc.direct_parent_id(current)
+	for {
+		parent := tc.checked_node(parent_id) or { return false }
+		if parent.kind != .paren && (parent.kind != .lambda_expr
+			|| tc.a.child(parent, parent.children_count - 1) != current) {
+			return tc.a.child(parent, 0) != current && tc.is_array_dsl_call(parent_id)
+		}
+		current = parent_id
+		parent_id = tc.direct_parent_id(current)
+	}
+	return false
 }
 
 // option_narrowing_holds reports whether a lexical guard or a `key == none` exit
 // guard unwraps the option `name` every time the read `id` runs.
 pub fn (tc &TypeChecker) option_narrowing_holds(id flat.NodeId, name string) bool {
 	guard_limit := tc.smartcast_guard_limit(id, name) or { return false }
+	return tc.option_guard_reaches(id, name, guard_limit)
+}
+
+// option_guard_reaches reports whether a guard inside of `guard_limit` (see
+// smartcast_guard_limit) unwraps the option `name` at the read `id`, with no write
+// between them.
+fn (tc &TypeChecker) option_guard_reaches(id flat.NodeId, name string, guard_limit flat.NodeId) bool {
 	mut query_id := id
 	for _ in 0 .. 16 {
 		if tc.lexical_smartcast_type_for_ident(query_id, name, guard_limit) != none
@@ -9568,36 +9601,39 @@ fn (tc &TypeChecker) is_array_dsl_call(id flat.NodeId) bool {
 	return callee.kind == .selector && callee.value in ['map', 'filter', 'any', 'all', 'count']
 }
 
-// follows_label_in reports whether a `goto` label precedes the statement `current` of `parent`.
-fn (tc &TypeChecker) follows_label_in(parent &flat.Node, current flat.NodeId) bool {
-	if parent.kind !in [.block, .fn_decl, .fn_literal, .match_branch, .for_stmt, .for_in_stmt] {
-		return false
+// enclosing_fn_has_goto reports whether the function around `id` has a `goto`.
+fn (tc &TypeChecker) enclosing_fn_has_goto(id flat.NodeId) bool {
+	if tc.ensure_smartcast_filter(int(id)) {
+		return tc.smartcast_key_filter.has_goto
 	}
-	for child_id in tc.a.children_of(parent) {
-		if child_id == current {
-			return false
-		}
-		if tc.valid_node_id(child_id) && tc.a.node(child_id).kind == .label_stmt {
-			return true
+	mut current := id
+	for {
+		parent_id := tc.direct_parent_id(current)
+		parent := tc.checked_node(parent_id) or { break }
+		current = parent_id
+		if parent.kind == .fn_decl {
+			break
 		}
 	}
-	return false
+	return tc.subtree_has_goto(current)
+}
+
+fn (tc &TypeChecker) subtree_has_goto(root flat.NodeId) bool {
+	node := tc.checked_node(root) or { return false }
+	return node.kind == .goto_stmt || tc.a.children_of(node).any(tc.subtree_has_goto(it))
 }
 
 // smartcast_guard_limit returns the innermost node around the read `id` that can run
 // the read after a later write of `key`, as a loop or a `defer` does. A guard outside
 // of it does not hold for that read, while a loop condition, or a guard in the body, is
 // checked again. It returns the empty node when there is no such node, and none when no
-// guard is known to hold, as for a read that a `goto` can repeat after a write.
+// guard is known to hold: a `goto` can repeat the read after any write in the function.
 fn (tc &TypeChecker) smartcast_guard_limit(id flat.NodeId, key string) ?flat.NodeId {
 	mut current := id
 	mut defer_id := flat.empty_node
 	for {
 		parent_id := tc.direct_parent_id(current)
 		parent := tc.checked_node(parent_id) or { break }
-		if tc.follows_label_in(parent, current) && tc.subtree_assigns_key(parent_id, key) {
-			return none
-		}
 		repeats := match parent.kind {
 			// The init statement runs once.
 			.for_stmt { tc.a.child(parent, 0) != current }
@@ -9619,6 +9655,9 @@ fn (tc &TypeChecker) smartcast_guard_limit(id flat.NodeId, key string) ?flat.Nod
 			}
 		}
 		if parent.kind in [.fn_decl, .fn_literal] {
+			if tc.enclosing_fn_has_goto(id) && tc.subtree_assigns_key(parent_id, key) {
+				return none
+			}
 			break
 		}
 		if parent.kind == .defer_stmt && defer_id == flat.empty_node {
@@ -18559,6 +18598,9 @@ fn (tc &TypeChecker) write_keeps_narrowing(node &flat.Node, i int, exact bool, n
 // assignment_keeps_narrowing) is not a write. Without `narrowed`, every
 // assignment is one. Mutating calls count only with `calls`.
 fn (tc &TypeChecker) subtree_ends_narrowing(root flat.NodeId, key string, narrowed ?Type, calls bool) bool {
+	if tc.subtree_lacks_name_write(root, key) {
+		return false
+	}
 	node := tc.checked_node(root) or { return false }
 	// The parser gives `b.v = x` and `a[i] = x` their own kinds.
 	if node.kind in [.assign, .selector_assign, .index_assign] {

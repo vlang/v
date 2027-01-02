@@ -141,8 +141,14 @@ mut:
 	// that look for one in a subtree or up the parents skip a range without.
 	has_bare_generic_ident         bool
 	has_multi_pattern_match_branch bool
+	has_goto                       bool
 	keys                           []string
 	index                          map[string]bool
+	// For a local name, whether the subtree of each node of the range may write
+	// it. The table of `queried_name` is in use during an option narrowing query.
+	name_writes    map[string][]bool
+	queried_name   string
+	queried_writes []bool
 }
 
 const smartcast_key_filter_linear = 16
@@ -188,6 +194,10 @@ fn (tc &TypeChecker) collect_smartcast_keys(mut filter SmartcastKeyFilter) {
 	filter.has_unsafe_block = false
 	filter.has_bare_generic_ident = false
 	filter.has_multi_pattern_match_branch = false
+	filter.has_goto = false
+	if filter.name_writes.len > 0 {
+		filter.name_writes.clear()
+	}
 	hi := int_min(filter.hi, tc.a.nodes.len - 1)
 	for i in filter.lo .. hi + 1 {
 		node := unsafe { &tc.a.nodes[i] }
@@ -207,6 +217,9 @@ fn (tc &TypeChecker) collect_smartcast_keys(mut filter SmartcastKeyFilter) {
 						filter.has_bare_generic_ident = source_text_is_bare_generic(node.value_text())
 					}
 				}
+			}
+			.goto_stmt {
+				filter.has_goto = true
 			}
 			.match_branch {
 				if !filter.has_multi_pattern_match_branch && node.value != 'else'
@@ -249,6 +262,86 @@ fn (tc &TypeChecker) ensure_smartcast_filter(idx int) bool {
 		tc.collect_smartcast_keys(mut filter)
 	}
 	return true
+}
+
+// begin_name_write_query makes subtree_ends_narrowing skip the subtrees of the function
+// being checked that cannot write the local `name`, until end_name_write_query. Each of
+// many reads in a long body scans the same statements; the table is taken once.
+fn (tc &TypeChecker) begin_name_write_query(id flat.NodeId, name string) {
+	// A write through a pointer alias names another binding.
+	if tc.fn_context.pointer_binding_value_keys.len > 0 || !tc.ensure_smartcast_filter(int(id)) {
+		return
+	}
+	mut filter := tc.smartcast_key_filter
+	if name !in filter.name_writes {
+		filter.name_writes[name] = tc.collect_name_writes(filter.lo, int_min(filter.hi, tc.a.nodes.len - 1), name)
+	}
+	filter.queried_name = name
+	filter.queried_writes = filter.name_writes[name]
+}
+
+fn (tc &TypeChecker) end_name_write_query() {
+	if !isnil(tc.smartcast_key_filter) {
+		mut filter := tc.smartcast_key_filter
+		filter.queried_name = ''
+	}
+}
+
+// subtree_lacks_name_write reports that the query in progress is about `key` and that
+// nothing below `id` can write it.
+@[direct_array_access; inline]
+fn (tc &TypeChecker) subtree_lacks_name_write(id flat.NodeId, key string) bool {
+	if isnil(tc.smartcast_key_filter) || tc.smartcast_key_filter.queried_name.len == 0 {
+		return false
+	}
+	filter := tc.smartcast_key_filter
+	offset := int(id) - filter.lo
+	return offset >= 0 && offset < filter.queried_writes.len && !filter.queried_writes[offset]
+		&& filter.queried_name == key
+}
+
+// collect_name_writes marks the nodes in [lo, hi] that may write the local `name`, and
+// their parents. It covers every write that subtree_ends_narrowing finds; the receiver
+// of any method call counts, as the method is not resolved here.
+@[direct_array_access]
+fn (tc &TypeChecker) collect_name_writes(lo int, hi int, name string) []bool {
+	mut writes := []bool{len: hi - lo + 1}
+	for i in lo .. hi + 1 {
+		if !tc.node_may_write_name(unsafe { &tc.a.nodes[i] }, name) {
+			continue
+		}
+		mut current := flat.NodeId(i)
+		for int(current) >= lo && int(current) <= hi && !writes[int(current) - lo] {
+			writes[int(current) - lo] = true
+			current = tc.direct_parent_id(current)
+		}
+	}
+	return writes
+}
+
+fn (tc &TypeChecker) node_may_write_name(node &flat.Node, name string) bool {
+	if node.kind in [.assign, .decl_assign] {
+		// `lhs0, rhs0, lhs1, rhs1` or, for multiple returns, `lhs0, rhs, lhs1, lhs2`.
+		for i, child_id in tc.a.children_of(node) {
+			if i != 1 && tc.expr_key_matches(child_id, name) {
+				return true
+			}
+		}
+	} else if node.kind == .call {
+		for i, child_id in tc.a.children_of(node) {
+			if i == 0 {
+				callee := tc.nonempty_node_of_kind(child_id, .selector) or { continue }
+				if tc.expr_key_matches(tc.a.child(callee, 0), name) {
+					return true
+				}
+			} else if key := tc.expr_mut_arg_key(child_id) {
+				if key == name {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // node_outside_unsafe_blocks reports that the node `idx` of the function being
