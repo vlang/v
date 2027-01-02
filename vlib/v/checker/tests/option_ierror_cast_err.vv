@@ -1,0 +1,19 @@
+struct Point {
+	x int
+}
+
+type MyStrAlias = string
+
+interface Unrelated {
+	missing()
+}
+
+fn main() {
+	_ := ?int(error('no'))
+	_ := ?string(error('no'))
+	_ := ?bool(error('no'))
+	_ := ?Point(error('no'))
+	_ := ?MyStrAlias(error('no'))
+	_ := ?&int(error('no'))
+	_ := ?Unrelated(error('no'))
+}

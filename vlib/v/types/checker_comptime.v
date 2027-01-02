@@ -5487,6 +5487,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 			tc.register_synth_type(id, target)
 			return
 		}
+		if actual !is OptionType && is_ierror_type(actual) && !is_ierror_type(clean_payload) {
+			tc.record_error_at(.assignment_mismatch, 'cannot cast `${actual.name()}` to `${target.name()}`', id, node.pos)
+			return
+		}
 		if clean_payload is Struct && infix_power_type_is_numeric(actual)
 			&& !tc.type_contains_open_generic_placeholder(clean_payload) {
 			actual_name := tc.diagnostic_expr_type_name(child_id, actual)
@@ -6003,6 +6007,9 @@ fn (tc &TypeChecker) smartcast_wrapper_cast_payload_compatible(child_id flat.Nod
 }
 
 fn (tc &TypeChecker) option_cast_payload_compatible(actual Type, target Type) bool {
+	if is_ierror_type(actual) && unalias_type(target) is String {
+		return false
+	}
 	if actual.source_type_id() == target.source_type_id() || tc.type_compatible(actual, target) {
 		return true
 	}
