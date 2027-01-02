@@ -13776,6 +13776,7 @@ fn (mut p Parser) sql_block_tokens() []string {
 			if p.tok == .amp {
 				p.record_diagnostic_span('unexpected `&` in SQL expression; use `&&` for logical conjunction', p.tok_pos, p.tok_end)
 			}
+			p.check_sql_operator()
 			text := p.sql_token_text()
 			if text.len > 0 {
 				tokens << text
@@ -13812,6 +13813,7 @@ fn (mut p Parser) sql_interpolated_string_token_text() string {
 					break
 				}
 			}
+			p.check_sql_operator()
 			text := p.sql_token_text()
 			if text.len > 0 {
 				expr_tokens << text
@@ -13826,6 +13828,15 @@ fn (mut p Parser) sql_interpolated_string_token_text() string {
 		}
 	}
 	return quote.ascii_str() + value + quote.ascii_str()
+}
+
+// check_sql_operator reports an operator that SQL expressions do not have: `sql_token_text`
+// has no text for it, so the query would run without it, on other rows.
+fn (mut p Parser) check_sql_operator() {
+	if !p.prefs.is_fmt && p.tok in [.not, .bit_not, .pipe, .xor, .left_shift, .right_shift,
+		.right_shift_unsigned] {
+		p.record_diagnostic_span('operator `${p.tok}` is not supported in SQL expressions; compute the value before the `sql` block', p.tok_pos, p.tok_end)
+	}
 }
 
 fn sql_clean_interp_tokens(tokens []string) []string {

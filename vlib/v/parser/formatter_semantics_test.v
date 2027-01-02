@@ -174,6 +174,28 @@ fn test_formatter_preserves_declarations_without_semantic_diagnostics() {
 	}
 }
 
+fn test_sql_blocks_report_the_operators_they_do_not_have() {
+	for query, operator in {
+		'select from User where !(age == 30)':                  '!'
+		'delete from User where paid == !unpaid':               '!'
+		'update User set age = ~5 where id == 1':               '~'
+		'update User set age = a | b where id == 1':            '|'
+		'update User set age = a ^ b where id == 1':            '^'
+		'update User set age = a << 1 where id == 1':           '<<'
+		'update User set age = a >> 1 where id == 1':           '>>'
+		r"select from User where name == 'is ${!unpaid}'":      '!'
+		'select from User where name !in names && id !is none': ''
+	} {
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('sql_operators.v', 'fn query() { rows := sql db { ${query} }! }')
+		if operator == '' {
+			assert p.diagnostics.len == 0, '${query}: ${p.diagnostics}'
+		} else {
+			assert p.diagnostics.any(it.message.starts_with('operator `${operator}` is not supported in SQL expressions')), '${query}: ${p.diagnostics}'
+		}
+	}
+}
+
 fn test_formatter_still_reports_invalid_syntax() {
 	mut prefs := pref.new_preferences()
 	prefs.is_fmt = true
