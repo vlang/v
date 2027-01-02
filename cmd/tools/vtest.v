@@ -167,7 +167,7 @@ fn main() {
 			...testing.new_verdict_cache(dir, cache_refresh)
 			read_only: ctx.dry_run
 		}
-		verdict_ctx = testing.new_verdict_context(ts.vexe, session_args)
+		verdict_ctx = testing.new_verdict_context(ts, session_args)
 		mut selected := []string{}
 		mut cached := 0
 		for file in ts.files {

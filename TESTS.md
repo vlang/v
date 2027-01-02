@@ -81,9 +81,13 @@ go to stdout; notes go to stderr. Stored verdicts and the `VTEST_FAILED_LIST`
 file are not changed.
 
 `v test --cache[=dir] folder` reuses a passing verdict for the same compiler,
-flags, test and imported V sources. `--cache-refresh` discards the matching
-entries before running the tests. Only successful runs with unchanged inputs
-are stored.
+flags, seed, test, imported V sources and execution mode: the timeout of a test,
+whether a timed out test is retried, batching and its sizes, `VTEST_NOCACHE` and
+`VTEST_NO_SHARED_V3`. The timeout counts as the runner resolves it, so
+`-timeout 60` and `VTEST_TIMEOUT=60` share a verdict. `--cache-refresh` discards the
+matching entries before running the tests. Only successful runs with unchanged
+inputs are stored. Change `VTEST_CACHE_SALT` when a test depends on other inputs,
+such as environment variables that it reads.
 
 Each run has its own session folder, `tsession_*` in `VTMP`, and the tests get it as their `VTMP`.
 This applies to `v file_test.v` too. The folder is removed after the run, except that a failed
