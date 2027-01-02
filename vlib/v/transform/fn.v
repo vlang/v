@@ -213,6 +213,9 @@ fn (t &Transformer) fn_value_call_return_type_uncached(callee_id NodeId) ?u32 {
 				return ret
 			}
 		}
+		if !isnil(t.tc) && t.tc.expr_is_method_value(callee_id) {
+			return none
+		}
 	}
 	if fn_type := t.call_callee_fn_type(callee_id) {
 		return t.semantic_type_name(fn_type.return_type)

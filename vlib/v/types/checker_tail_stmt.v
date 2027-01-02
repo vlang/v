@@ -7230,7 +7230,14 @@ pub fn (tc &TypeChecker) expr_is_method_value(id flat.NodeId) bool {
 	if node.kind != .selector || node.children_count == 0 {
 		return false
 	}
-	base_type := tc.resolve_type(tc.a.child(&node, 0))
+	base_id := tc.a.child(&node, 0)
+	base_node := tc.a.nodes[int(base_id)]
+	if base_node.kind == .typeof_expr {
+		return node.value !in flat.type_metadata_members
+			&& tc.builtin_selector_field_type(builtin_string_type, node.value) == none
+			&& tc.builtin_method_value_type(builtin_string_type, node.value) != none
+	}
+	base_type := tc.resolve_type(base_id)
 	receiver := unwrap_all_pointers(base_type)
 	clean := unalias_type(receiver)
 	if receiver is Alias {
@@ -7238,7 +7245,12 @@ pub fn (tc &TypeChecker) expr_is_method_value(id flat.NodeId) bool {
 		if underlying is Struct && tc.struct_field_type(underlying.source_type_id(), node.value) != none {
 			return false
 		}
-		if tc.alias_method_value_decl_key(receiver, node.value) != none || tc.promoted_method_owner(receiver, node.value) != none {
+		if tc.builtin_selector_field_type(underlying, node.value) != none {
+			return false
+		}
+		if tc.alias_method_value_decl_key(receiver, node.value) != none
+			|| tc.promoted_method_owner(receiver, node.value) != none
+			|| tc.builtin_method_value_type(base_type, node.value) != none {
 			return true
 		}
 	} else if clean is Struct {
@@ -7265,6 +7277,9 @@ pub fn (tc &TypeChecker) expr_is_method_value(id flat.NodeId) bool {
 		if (receiver is Alias && '${receiver.name()}.${node.value}' in tc.fn_param_types) || tc.interface_receiver_method_call_info(iname_id, node.value) != none {
 			return true
 		}
+	} else if tc.builtin_selector_field_type(clean, node.value) == none
+		&& tc.builtin_method_value_type(base_type, node.value) != none {
+		return true
 	}
 	return false
 }
@@ -8158,13 +8173,16 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		}
 	} else if selector_is_method_value && clean_recv is Alias {
 		underlying := unalias_type(clean_recv)
-		has_field := underlying is Struct
-			&& tc.struct_field_type(underlying.source_type_id(), node.value) != none
+		has_field := (underlying is Struct
+			&& tc.struct_field_type(underlying.source_type_id(), node.value) != none)
+			|| tc.builtin_selector_field_type(underlying, node.value) != none
 		if !has_field && tc.fn_context.node_id >= 0 {
 			if mkey := tc.alias_method_value_decl_key(clean_recv, node.value) {
 				tc.method_values_by_fn[tc.fn_context.node_id] << mkey
 			} else if owner_source_id := tc.promoted_method_owner(clean_recv, node.value) {
 				tc.record_promoted_method_value(owner_source_id, node.value)
+			} else if mkey := tc.builtin_method_value_decl_key(base_type, node.value) {
+				tc.method_values_by_fn[tc.fn_context.node_id] << mkey
 			}
 		}
 	} else if selector_is_method_value && clean_recv is Interface {
@@ -8174,12 +8192,22 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 				tc.method_values_by_fn[tc.fn_context.node_id] << '${clean_recv.name()}.${node.value}'
 			}
 		}
+	} else if selector_is_method_value && tc.fn_context.node_id >= 0 {
+		recv_for_key := if base.kind == .typeof_expr { builtin_string_type } else { base_type }
+		if mkey := tc.builtin_method_value_decl_key(recv_for_key, node.value) {
+			tc.method_values_by_fn[tc.fn_context.node_id] << mkey
+		}
 	}
 	if typ := tc.selector_type(id, node) {
 		tc.register_synth_type(id, typ)
 		return
 	} else {
 		if tc.should_diagnose(id) {
+			if base.kind == .typeof_expr && node.value !in flat.type_metadata_members {
+				tc.record_value_error(.unknown_field, '`string` has no property `${node.value}`', id)
+				tc.register_synth_type(id, builtin_void_type)
+				return
+			}
 			// An unresolved base (`unknown`, or a pointer to it such as the result of a
 			// generic call inferred from a comptime field) is resolved per instance.
 			if base_type is Unknown || unwrap_pointer(base_type) is Unknown {
@@ -8656,6 +8684,14 @@ fn (tc &TypeChecker) selector_type(_id flat.NodeId, node flat.Node) ?Type {
 		if typ := typeof_selector_type(node.value) {
 			return typ
 		}
+		if node.value !in flat.type_metadata_members {
+			if typ := tc.builtin_selector_field_type(builtin_string_type, node.value) {
+				return typ
+			}
+			if typ := tc.builtin_method_value_type(builtin_string_type, node.value) {
+				return typ
+			}
+		}
 	}
 	mut has_smartcast := false
 	mut base_type := tc.resolve_type(base_id)
@@ -8674,7 +8710,7 @@ fn (tc &TypeChecker) selector_type(_id flat.NodeId, node flat.Node) ?Type {
 			base_type = mut_base
 		}
 	}
-	clean0 := unwrap_pointer(base_type)
+	clean0 := unwrap_all_pointers(base_type)
 	alias_receiver_id := if clean0 is Alias { clean0.source_type_id() } else { u32(0) }
 	clean := unalias_and_unwrap_pointer_type(base_type)
 	if typ := tc.builtin_selector_field_type(clean, node.value) {
@@ -8711,13 +8747,13 @@ fn (tc &TypeChecker) selector_type(_id flat.NodeId, node flat.Node) ?Type {
 			return tc.method_value_type(flat.source_type_string, node.value)
 		}
 	}
-	if typ := tc.builtin_method_value_type(base_type, node.value) {
-		return typ
-	}
 	if alias_receiver_id != 0 {
 		if typ := tc.method_value_type(alias_receiver_id, node.value) {
 			return typ
 		}
+	}
+	if typ := tc.builtin_method_value_type(base_type, node.value) {
+		return typ
 	}
 	if clean is Interface {
 		if typ := tc.interface_field_type(clean.source_type_id(), node.value) {
@@ -9430,13 +9466,16 @@ fn (mut tc TypeChecker) record_valid_method_value(id flat.NodeId, node flat.Node
 	}
 	if clean_recv is Alias {
 		underlying := unalias_type(clean_recv)
-		has_field := underlying is Struct
-			&& tc.struct_field_type(underlying.source_type_id(), node.value) != none
+		has_field := (underlying is Struct
+			&& tc.struct_field_type(underlying.source_type_id(), node.value) != none)
+			|| tc.builtin_selector_field_type(underlying, node.value) != none
 		if !has_field {
 			if mkey := tc.alias_method_value_decl_key(clean_recv, node.value) {
 				tc.method_values_by_fn[tc.fn_context.node_id] << mkey
 			} else if owner_source_id := tc.promoted_method_owner(clean_recv, node.value) {
 				tc.record_promoted_method_value(owner_source_id, node.value)
+			} else if mkey := tc.builtin_method_value_decl_key(base_type, node.value) {
+				tc.method_values_by_fn[tc.fn_context.node_id] << mkey
 			}
 		}
 		return
@@ -9445,7 +9484,47 @@ fn (mut tc TypeChecker) record_valid_method_value(id flat.NodeId, node flat.Node
 		if _ := tc.interface_receiver_method_call_info(clean_recv.source_type_id(), node.value) {
 			tc.method_values_by_fn[tc.fn_context.node_id] << '${clean_recv.name()}.${node.value}'
 		}
+		return
 	}
+	base_node := tc.a.child_node(&node, 0)
+	recv_for_key := if base_node.kind == .typeof_expr { builtin_string_type } else { base_type }
+	if mkey := tc.builtin_method_value_decl_key(recv_for_key, node.value) {
+		tc.method_values_by_fn[tc.fn_context.node_id] << mkey
+	}
+}
+
+fn (tc &TypeChecker) builtin_method_value_decl_key(base_type Type, method string) ?string {
+	clean := unalias_and_unwrap_pointer_type(base_type)
+	if tc.builtin_selector_field_type(clean, method) != none {
+		return none
+	}
+	if clean is Array || clean is Map {
+		specific_key := '${clean.name()}.${method}'
+		if specific_key in tc.fn_param_types || specific_key in tc.fn_ret_types {
+			return specific_key
+		}
+	}
+	receiver_name_id := if clean is String {
+		flat.source_type_string
+	} else if clean is Array {
+		qualify_source_type_array
+	} else if clean is Map {
+		qualify_source_type_map
+	} else {
+		builtin_receiver_method_type_id(clean)
+	}
+	if receiver_name_id != 0 {
+		mkey := '${flat.source_type_name(receiver_name_id)}.${method}'
+		if mkey in tc.fn_param_types || mkey in tc.fn_ret_types {
+			return mkey
+		}
+	}
+	if info := tc.builtin_receiver_method_call_info(base_type, method) {
+		if info.name.len > 0 {
+			return info.name
+		}
+	}
+	return none
 }
 
 fn (tc &TypeChecker) map_key_type_compatible(actual &Type, expected &Type) bool {
@@ -17242,15 +17321,32 @@ pub fn (tc &TypeChecker) promoted_method_value_owner(id flat.NodeId) ?u32 {
 // `s Shelf[User]`, the method of an alias before the ones of its struct.
 pub fn (tc &TypeChecker) method_value_selector_type(id flat.NodeId) ?Type {
 	node := *(tc.nonempty_node_of_kind(id, .selector) or { return none })
-	base_type := tc.resolve_type(tc.a.child(&node, 0))
-	receiver := unwrap_pointer(base_type)
-	if receiver is Alias && '${receiver.name()}.${node.value}' in tc.fn_param_types {
-		return tc.method_value_type(receiver.source_type_id(), node.value)
+	base_id := tc.a.child(&node, 0)
+	base_node := tc.a.nodes[int(base_id)]
+	if base_node.kind == .typeof_expr {
+		if node.value !in flat.type_metadata_members
+			&& tc.builtin_selector_field_type(builtin_string_type, node.value) == none {
+			return tc.builtin_method_value_type(builtin_string_type, node.value)
+		}
+		return none
 	}
+	base_type := tc.resolve_type(base_id)
 	clean := unalias_and_unwrap_pointer_type(base_type)
+	if tc.builtin_selector_field_type(clean, node.value) != none {
+		return none
+	}
+	receiver := unwrap_all_pointers(base_type)
+	if receiver is Alias {
+		if clean is Struct && tc.struct_field_type(clean.source_type_id(), node.value) != none {
+			return none
+		}
+		if typ := tc.method_value_type(receiver.source_type_id(), node.value) {
+			return typ
+		}
+	}
 	return match clean {
 		Struct, Interface { tc.method_value_type(clean.source_type_id(), node.value) }
-		else { none }
+		else { tc.builtin_method_value_type(base_type, node.value) }
 	}
 }
 
@@ -17259,7 +17355,7 @@ pub fn (tc &TypeChecker) method_value_selector_type(id flat.NodeId) ?Type {
 // when the method is the one of the aliased type.
 pub fn (tc &TypeChecker) alias_method_value_receiver(id flat.NodeId) ?u32 {
 	node := *(tc.nonempty_node_of_kind(id, .selector) or { return none })
-	receiver := unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0)))
+	receiver := unwrap_all_pointers(tc.resolve_type(tc.a.child(&node, 0)))
 	if receiver !is Alias {
 		return none
 	}
@@ -22068,6 +22164,16 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				if typ := typeof_selector_type(node.value) {
 					return typ
 				}
+				if node.value !in flat.type_metadata_members {
+					if typ := tc.builtin_selector_field_type(builtin_string_type, node.value) {
+						return typ
+					}
+					if !tc.ident_is_call_callee_or_generic_base(id) {
+						if typ := tc.builtin_method_value_type(builtin_string_type, node.value) {
+							return typ
+						}
+					}
+				}
 			}
 			if base_node.kind == .ident {
 				if base_node.value == 'os' && node.value == 'args' {
@@ -22098,7 +22204,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 					return tc.const_type_from_initializer(key, typ)
 				}
 			}
-			clean := unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(node, 0)))
+			base_type := tc.resolve_type(tc.a.child(node, 0))
+			clean0 := unwrap_all_pointers(base_type)
+			alias_receiver_id := if clean0 is Alias { clean0.source_type_id() } else { u32(0) }
+			clean := unalias_and_unwrap_pointer_type(base_type)
 			if typ := tc.builtin_selector_field_type(clean, node.value) {
 				return typ
 			}
@@ -22114,13 +22223,42 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				if typ := tc.struct_field_type(clean.source_type_id(), node.value) {
 					return typ
 				}
+				if alias_receiver_id != 0
+					&& '${flat.source_type_name(alias_receiver_id)}.${node.value}' in tc.fn_param_types {
+					if typ := tc.method_value_type(alias_receiver_id, node.value) {
+						return typ
+					}
+				}
 				if typ := tc.method_value_type(clean.source_type_id(), node.value) {
+					return typ
+				}
+			}
+			if !tc.ident_is_call_callee_or_generic_base(id) {
+				if base_node.kind == .string_literal {
+					method_name := 'string.${node.value}'
+					if method_name in tc.fn_param_types || method_name in tc.fn_ret_types {
+						if typ := tc.method_value_type(flat.source_type_string, node.value) {
+							return typ
+						}
+					}
+				}
+				if alias_receiver_id != 0 {
+					if typ := tc.method_value_type(alias_receiver_id, node.value) {
+						return typ
+					}
+				}
+				if typ := tc.builtin_method_value_type(base_type, node.value) {
 					return typ
 				}
 			}
 			if clean is Interface {
 				if typ := tc.interface_field_type(clean.source_type_id(), node.value) {
 					return typ
+				}
+				if !tc.ident_is_call_callee_or_generic_base(id) {
+					if typ := tc.method_value_type(clean.source_type_id(), node.value) {
+						return typ
+					}
 				}
 			}
 			if clean is MultiReturn {
