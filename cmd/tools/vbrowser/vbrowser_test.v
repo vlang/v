@@ -147,36 +147,65 @@ fn test_serves_files_with_coop_and_coep() {
 	assert head.body == ''
 }
 
-fn test_on_running_reports_bound_port() {
-	root := new_test_root('bound_port')!
+struct ServedPage {
+	url    string
+	status int
+	body   string
+}
+
+// fetch_from_serve_command builds the tool, runs `serve <dir> --port 0`, and fetches the URL that
+// the tool prints. It returns errors instead of asserting, because a test function that fails with
+// `!` does not run its `defer` blocks, and the child process would be left running.
+fn fetch_from_serve_command() !ServedPage {
+	root := new_test_root('serve')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	mut server := new_static_server(root, '127.0.0.1:0')
-	assert !server.show_startup_message
-	server.worker_num = 1
-	server.accept_timeout = 125 * time.millisecond
-	addr_ch := chan string{cap: 1}
-	server.on_running = fn [addr_ch] (mut s http.Server) {
-		addr_ch <- s.addr
+	site := os.join_path(root, 'site')
+	os.mkdir(site)!
+	os.write_file(os.join_path(site, 'index.html'), 'served')!
+	exe := os.join_path(root, 'vbrowser.exe')
+	build := os.exec([@VEXE, '-o', exe, @DIR])
+	if build.exit_code != 0 {
+		return error('could not build the tool: ${build.output}')
 	}
-	t := spawn server.listen_and_serve()
+	mut p := os.new_process(exe)
+	p.set_args(['serve', site, '--port', '0'])
+	p.set_redirect_stdio_merged()
+	p.run()
 	defer {
-		server.stop()
-		t.wait()
+		p.signal_kill()
+		p.wait()
+		p.close()
 	}
-	server.wait_till_running(max_retries: 1000, retry_period_ms: 1)!
-	mut bound_addr := ''
-	select {
-		addr := <-addr_ch {
-			bound_addr = addr
+	mut output := ''
+	sw := time.new_stopwatch()
+	// The last banner line contains `SharedArrayBuffer`.
+	for !output.contains('SharedArrayBuffer') {
+		if sw.elapsed() > 20 * time.second {
+			return error('no banner after ${sw.elapsed()}, output: `${output}`')
 		}
-		2 * time.second {
-			assert false, 'timed out waiting for on_running callback'
+		is_alive := p.is_alive()
+		if chunk := p.pipe_read(.stdout) {
+			output += chunk
+		} else if !is_alive {
+			return error('the tool exited with code ${p.code}, output: `${output}`')
+		} else {
+			time.sleep(5 * time.millisecond)
 		}
 	}
-	assert bound_addr == server.addr
-	assert bound_addr.starts_with('127.0.0.1:')
-	port := bound_addr.all_after_last(':').int()
-	assert port > 0 && port <= 65535
+	url := output.find_between(' at ', '\n').trim_space()
+	response := http.get(url) or { return error('could not fetch `${url}`: ${err.msg()}') }
+	return ServedPage{url, response.status_code, response.body}
+}
+
+fn test_serve_prints_the_bound_address() {
+	page := fetch_from_serve_command() or {
+		assert false, err.msg()
+		return
+	}
+	assert page.url.starts_with('http://127.0.0.1:')
+	assert page.url.all_after_last(':').int() > 0
+	assert page.status == 200
+	assert page.body == 'served'
 }
