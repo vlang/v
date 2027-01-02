@@ -2478,6 +2478,13 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.as_expr { tc.check_as_expr(id, node) }
 		.offsetof_expr { tc.check_offsetof_expr_node(id, node) }
 		.sizeof_expr { tc.check_sizeof_expr_node(id, node) }
+		.typeof_expr {
+			if node.children_count == 0 && node.source_value_id() != 0 {
+				tc.check_type_fixed_array_bounds(id, node, node.source_value_id())
+			} else {
+				tc.check_node_with_children(id, node)
+			}
+		}
 		.in_expr { tc.check_in_expr(id, node) }
 		.dump_expr { tc.check_dump_expr(node) }
 		.assert_stmt {
@@ -2524,6 +2531,7 @@ fn (mut tc TypeChecker) check_offsetof_expr_node(id flat.NodeId, node flat.Node)
 fn (mut tc TypeChecker) check_sizeof_expr_node(id flat.NodeId, node flat.Node) {
 	if node.children_count > 0 {
 		if tc.sizeof_arg_is_type(node) {
+			tc.check_type_fixed_array_bounds(id, node, node.source_value_id())
 			return
 		}
 		tc.check_node(tc.a.child(&node, 0))
@@ -2540,6 +2548,10 @@ fn (mut tc TypeChecker) check_sizeof_expr_node(id flat.NodeId, node flat.Node) {
 		} else {
 			tc.record_error_at(.unknown_type, tc.unknown_type_message(node.value_text(), id), id, pos)
 		}
+		return
+	}
+	if node.source_value_id() != 0 {
+		tc.check_type_fixed_array_bounds(id, node, node.source_value_id())
 	}
 }
 
@@ -10737,10 +10749,31 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 				if fixed_size <= 0 {
 					tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: ${fixed_size})', id, bound_pos)
 				}
-			} else if !fixed_array_bound_is_sizeof(bound) {
-				tc.record_error_at(.assignment_mismatch, 'non-constant array bound `${bound}`', id, bound_pos)
-				tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: 0)', id, bound_pos)
+			} else {
+				mut state := FixedArrayBoundScanState{}
+				changed, substituted, all_known := tc.preprocess_fixed_array_bound_expr(id, node, trimmed_space(bound), mut state)
+				if changed {
+					if fixed_size := tc.const_int_value(substituted, []string{}) {
+						if all_known && fixed_size <= 0 {
+							tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: ${fixed_size})', id, bound_pos)
+						}
+					} else {
+						tc.record_error_at(.assignment_mismatch, 'non-constant array bound `${bound}`', id, bound_pos)
+						tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: 0)', id, bound_pos)
+					}
+				} else {
+					tc.record_error_at(.assignment_mismatch, 'non-constant array bound `${bound}`', id, bound_pos)
+					tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: 0)', id, bound_pos)
+				}
 			}
+		}
+		clean_typ_id := trimmed_source_type_id(node.typ)
+		typ_shape := flat.source_type_shape(clean_typ_id)
+		typ_syntax := flat.source_type_syntax(clean_typ_id)
+		if typ_shape.has(.array_type) {
+			tc.check_type_fixed_array_bounds(id, node, typ_syntax.raw_base())
+		} else if typ_shape.has(.leading_bracket) && typ_syntax.first_bracket_closed() {
+			tc.check_type_fixed_array_bounds(id, node, typ_syntax.first_bracket_base())
 		}
 	}
 	if type_id_contains_any(node.typ) {
@@ -10950,7 +10983,10 @@ fn (tc &TypeChecker) fixed_array_bound_type_diagnostic(bound string, bound_id u3
 	}
 	if open := bound.index('(') {
 		cast_name := trimmed_space(bound[..open])
-		if cast_name.len > 0 && cast_name.bytes().all(it.is_alnum() || it in [`_`, `.`]) {
+		if cast_name.len > 0 && cast_name !in ['sizeof', 'offsetof', '__offsetof', 'typeof', 'isreftype']
+			&& cast_name.bytes().all(it.is_alnum() || it in [`_`, `.`])
+			&& bound.ends_with(')')
+			&& find_matching_delim_skip_quotes(bound, open, `(`, `)`) == bound.len - 1 {
 			cast_type := unalias_type(tc.parse_type(flat.source_type_id(cast_name)))
 			if cast_type !is Unknown && !cast_type.is_integer() {
 				return 'only integer types are allowed'
@@ -10963,6 +10999,491 @@ fn (tc &TypeChecker) fixed_array_bound_type_diagnostic(bound string, bound_id u3
 fn fixed_array_bound_is_sizeof(bound string) bool {
 	clean := trimmed_space(bound)
 	return clean.starts_with('sizeof(') && clean.ends_with(')')
+}
+
+struct FixedArrayBoundScanState {
+	generic_params map[u32]bool
+	allow_zero     bool
+mut:
+	search_offset int
+}
+
+fn (mut tc TypeChecker) check_type_fixed_array_bounds(id flat.NodeId, node flat.Node, typ_id u32) {
+	mut state := FixedArrayBoundScanState{}
+	tc.check_type_fixed_array_bounds_at(id, node, typ_id, mut state)
+}
+
+fn (mut tc TypeChecker) check_type_fixed_array_bounds_in_decl(id flat.NodeId, node flat.Node, typ_id u32, generic_params map[u32]bool, allow_zero bool) {
+	mut state := FixedArrayBoundScanState{
+		generic_params: generic_params
+		allow_zero:     allow_zero
+	}
+	tc.check_type_fixed_array_bounds_at(id, node, typ_id, mut state)
+}
+
+fn (mut tc TypeChecker) check_type_fixed_array_bounds_at(id flat.NodeId, node flat.Node, typ_id u32, mut state FixedArrayBoundScanState) {
+	clean_id := trimmed_source_type_id(typ_id)
+	if clean_id == 0 {
+		return
+	}
+	shape := flat.source_type_shape(clean_id)
+	if !shape.has(.bracketed) {
+		return
+	}
+	syntax := flat.source_type_syntax(clean_id)
+	if shape.has(.pointer) || shape.has(.optional) || shape.has(.shared_type)
+		|| shape.has(.mutable_type) || shape.has(.atomic_type) || shape.has(.thread_type)
+		|| shape.has(.channel_type) || shape.has(.variadic) || shape.has(.array_type) {
+		tc.check_type_fixed_array_bounds_at(id, node, syntax.raw_base(), mut state)
+		return
+	}
+	if shape.has(.map_type) {
+		if syntax.bracket_closed() {
+			tc.check_type_fixed_array_bounds_at(id, node, syntax.bracket_raw_inner(), mut state)
+			tc.check_type_fixed_array_bounds_at(id, node, syntax.raw_base(), mut state)
+		}
+		return
+	}
+	if shape.has(.leading_bracket) {
+		raw := flat.source_type_name(clean_id)
+		if raw.contains_u8(`\``) || raw.contains_u8(`'`) || raw.contains_u8(`"`) {
+			close := find_matching_delim_skip_quotes(raw, 0, `[`, `]`)
+			if close > 0 && close < raw.len {
+				bound_id := trimmed_source_type_id(flat.source_type_id(raw[1..close]))
+				if bound_id != 0 {
+					tc.check_fixed_array_bound(id, node, bound_id, mut state)
+				}
+				if close + 1 < raw.len {
+					tc.check_type_fixed_array_bounds_at(id, node, flat.source_type_id(raw[close + 1..]), mut state)
+				}
+				return
+			}
+		}
+		if syntax.first_bracket_closed() {
+			bound_id := trimmed_source_type_id(syntax.first_bracket_length())
+			if bound_id != 0 {
+				tc.check_fixed_array_bound(id, node, bound_id, mut state)
+			}
+			tc.check_type_fixed_array_bounds_at(id, node, syntax.first_bracket_base(), mut state)
+		}
+		return
+	}
+	if syntax.tuple_like() {
+		for part in syntax.checker_tuple_components() {
+			tc.check_type_fixed_array_bounds_at(id, node, part, mut state)
+		}
+		return
+	}
+	if shape.has(.function_compact) || shape.has(.function_spaced) {
+		if syntax.function_closed() {
+			if syntax.checker_parse_function_has_params() {
+				for part in syntax.checker_function_params() {
+					trimmed := trimmed_source_type_id(part)
+					param_type := flat.source_type_syntax(trimmed).parameter_type()
+					tc.check_type_fixed_array_bounds_at(id, node, param_type, mut state)
+				}
+			}
+			ret_id := syntax.checker_parse_function_result()
+			if ret_id != 0 {
+				tc.check_type_fixed_array_bounds_at(id, node, ret_id, mut state)
+			}
+		}
+		return
+	}
+	if syntax.application_valid() && syntax.bracket_closed() {
+		for part in syntax.application_args() {
+			tc.check_type_fixed_array_bounds_at(id, node, part, mut state)
+		}
+	}
+}
+
+fn (mut tc TypeChecker) check_fixed_array_bound(id flat.NodeId, node flat.Node, bound_id u32, mut state FixedArrayBoundScanState) {
+	bound := flat.source_type_name(bound_id)
+	clean_bound := trimmed_space(bound)
+	if clean_bound.len == 0 {
+		return
+	}
+	bound_syntax := flat.source_type_syntax(bound_id)
+	if bound_syntax.dollar_prefix() && !bound_syntax.define_prefix() {
+		bound_pos := tc.fixed_array_bound_pos_in_node(node, clean_bound, mut state)
+		tc.record_error_at(.assignment_mismatch, 'only \$d() is supported as fixed array size quantifier at compile time',
+			id, bound_pos)
+		return
+	}
+	if message := tc.fixed_array_bound_type_diagnostic(clean_bound, bound_id) {
+		bound_pos := tc.fixed_array_bound_pos_in_node(node, clean_bound, mut state)
+		tc.record_error_at(.assignment_mismatch, message, id, bound_pos)
+		if message.ends_with('has to be casted to integer to be used as size')
+			&& flat.source_type_shape(bound_id).has(.dotted) {
+			tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: 0)',
+				id, bound_pos)
+		}
+		return
+	}
+	if fixed_size := tc.const_int_value(clean_bound, []string{}) {
+		if fixed_size < 0 || (!state.allow_zero && fixed_size == 0) {
+			bound_pos := tc.fixed_array_bound_pos_in_node(node, clean_bound, mut state)
+			tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: ${fixed_size})',
+				id, bound_pos)
+		}
+		return
+	}
+	changed, substituted, all_known := tc.preprocess_fixed_array_bound_expr(id, node, clean_bound, mut state)
+	if changed {
+		if fixed_size := tc.const_int_value(substituted, []string{}) {
+			if all_known && (fixed_size < 0 || (!state.allow_zero && fixed_size == 0)) {
+				bound_pos := tc.fixed_array_bound_pos_in_node(node, clean_bound, mut state)
+				tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: ${fixed_size})',
+					id, bound_pos)
+			}
+			return
+		}
+	}
+	bound_pos := tc.fixed_array_bound_pos_in_node(node, clean_bound, mut state)
+	tc.record_error_at(.assignment_mismatch, 'non-constant array bound `${clean_bound}`', id, bound_pos)
+	tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: 0)',
+		id, bound_pos)
+}
+
+fn (mut tc TypeChecker) check_sizeof_bound_operand(id flat.NodeId, node flat.Node, inner_id u32, mut state FixedArrayBoundScanState) {
+	tc.check_type_fixed_array_bounds_at(id, node, inner_id, mut state)
+	// Unwrap type prefixes (`&`, `?`, `!`, `[]`, `[N]`) to check if the underlying
+	// named type is unknown, while still allowing local variables, globals, consts,
+	// and active generic parameters (such as `sizeof(x)`, `sizeof(&x)`, `sizeof(T)`).
+	mut base_id := trimmed_source_type_id(inner_id)
+	for base_id != 0 {
+		shape := flat.source_type_shape(base_id)
+		syntax := flat.source_type_syntax(base_id)
+		if shape.has(.pointer) || shape.has(.optional) || shape.has(.shared_type)
+			|| shape.has(.mutable_type) || shape.has(.atomic_type) || shape.has(.array_type) {
+			base_id = trimmed_source_type_id(syntax.raw_base())
+			continue
+		}
+		if shape.has(.leading_bracket) && syntax.first_bracket_closed() {
+			base_id = trimmed_source_type_id(syntax.first_bracket_base())
+			continue
+		}
+		break
+	}
+	if base_id == 0 {
+		return
+	}
+	base_name := flat.source_type_name(base_id)
+	if flat.source_type_syntax(base_id).named_type()
+		&& base_id !in state.generic_params
+		&& !tc.type_name_known(base_id)
+		&& !tc.sizeof_value_selector_known(base_name)
+		&& !tc.is_comptime_loop_variable(id, base_name)
+		&& tc.const_key_for_name(base_name) == none {
+		pos := tc.sizeof_type_diagnostic_pos(id, base_name)
+		if base_name.len == 1 {
+			tc.record_error_severity_at(.compile_error, 'unknown type `${base_name}`', id, pos, 'cgen error:')
+		} else {
+			tc.record_error_at(.unknown_type, tc.unknown_type_message(base_name, id), id, pos)
+		}
+	}
+}
+
+fn (tc &TypeChecker) const_expr_is_compile_time_int(expr_id flat.NodeId, module_name string, in_int_cast bool, mut seen map[string]bool) bool {
+	if int(expr_id) < 0 || int(expr_id) >= tc.a.nodes.len {
+		return false
+	}
+	node := tc.a.nodes[int(expr_id)]
+	match node.kind {
+		.int_literal, .char_literal, .sizeof_expr, .offsetof_expr {
+			return true
+		}
+		.enum_val {
+			return in_int_cast
+		}
+		.paren {
+			return node.children_count > 0
+				&& tc.const_expr_is_compile_time_int(tc.a.child(&node, 0), module_name, in_int_cast, mut seen)
+		}
+		.prefix {
+			return node.op in [.minus, .plus, .bit_not] && node.children_count > 0
+				&& tc.const_expr_is_compile_time_int(tc.a.child(&node, 0), module_name, in_int_cast, mut seen)
+		}
+		.infix {
+			return node.children_count >= 2
+				&& node.op in [.plus, .minus, .mul, .power, .div, .mod, .amp, .pipe, .xor,
+					.left_shift, .right_shift, .right_shift_unsigned]
+				&& tc.const_expr_is_compile_time_int(tc.a.child(&node, 0), module_name, in_int_cast, mut seen)
+				&& tc.const_expr_is_compile_time_int(tc.a.child(&node, 1), module_name, in_int_cast, mut seen)
+		}
+		.cast_expr {
+			if node.children_count == 0 {
+				return false
+			}
+			cast_type := unalias_type(tc.parse_type(node.source_value_id()))
+			if !cast_type.is_integer() {
+				return false
+			}
+			return tc.const_expr_is_compile_time_int(tc.a.child(&node, 0), module_name, true, mut seen)
+		}
+		.selector {
+			sel := tc.const_selector_text(expr_id, node)
+			if sel.starts_with('C.') {
+				return true
+			}
+			return tc.const_name_is_compile_time_int(sel, module_name, mut seen)
+		}
+		.ident {
+			if tc.ident_is_no_const_of_its_module(node, module_name) {
+				return false
+			}
+			return tc.const_name_is_compile_time_int(node.value, module_name, mut seen)
+		}
+		else {
+			return false
+		}
+	}
+}
+
+fn (tc &TypeChecker) const_name_is_compile_time_int(name string, module_name string, mut seen map[string]bool) bool {
+	key, const_module := tc.const_decl_key_in_module(name, module_name, []string{}) or {
+		return false
+	}
+	if seen[key] {
+		return false
+	}
+	seen[key] = true
+	if typ := tc.const_type_for_name(name) {
+		clean := unalias_type(typ)
+		if clean is Enum || (clean !is Unknown && !clean.is_integer()) {
+			return false
+		}
+	} else if typ := tc.const_types[key] {
+		clean := unalias_type(typ)
+		if clean is Enum || (clean !is Unknown && !clean.is_integer()) {
+			return false
+		}
+	}
+	expr_id := tc.const_exprs[key] or { return false }
+	return tc.const_expr_is_compile_time_int(expr_id, const_module, false, mut seen)
+}
+
+fn (mut tc TypeChecker) preprocess_fixed_array_bound_expr(id flat.NodeId, node flat.Node, bound string, mut state FixedArrayBoundScanState) (bool, string, bool) {
+	mut changed := false
+	mut all_known := true
+	mut out := []u8{cap: bound.len}
+	mut i := 0
+	for i < bound.len {
+		ch := bound[i]
+		if ch in [`'`, `"`, `\``] {
+			end := skip_quoted_literal(bound, i)
+			for j in i .. end {
+				out << bound[j]
+			}
+			i = end
+			continue
+		}
+		if (ch.is_letter() || ch == `_`) && (i == 0 || !(bound[i - 1].is_alnum() || bound[i - 1] in [`_`, `.`])) {
+			mut end := i + 1
+			for end < bound.len && (bound[end].is_alnum() || bound[end] in [`_`, `.`]) {
+				end++
+			}
+			word := bound[i..end]
+			mut after := end
+			for after < bound.len && bound[after] in [` `, `\t`] {
+				after++
+			}
+			if word == 'sizeof' && after < bound.len && bound[after] in [`(`, `[`] {
+				open_ch := bound[after]
+				close_ch := if open_ch == `(` { u8(`)`) } else { u8(`]`) }
+				close := find_matching_delim_skip_quotes(bound, after, open_ch, close_ch)
+				if close > after && close < bound.len {
+					inner := trimmed_space(bound[after + 1..close])
+					mut next_idx := close + 1
+					if open_ch == `[` {
+						mut k := next_idx
+						for k < bound.len && bound[k] in [` `, `\t`] {
+							k++
+						}
+						if k + 1 < bound.len && bound[k] == `(` && bound[k + 1] == `)` {
+							next_idx = k + 2
+						}
+					}
+					if inner.len > 0 {
+						inner_id := flat.source_type_id(inner)
+						tc.check_sizeof_bound_operand(id, node, inner_id, mut state)
+						if known_size := tc.const_sizeof_type_value(inner_id) {
+							for b in known_size.str().bytes() {
+								out << b
+							}
+						} else {
+							all_known = false
+							out << `8`
+						}
+					} else {
+						all_known = false
+						out << `8`
+					}
+					changed = true
+					i = next_idx
+					continue
+				}
+			}
+			if word in ['offsetof', '__offsetof'] && after < bound.len && bound[after] == `(` {
+				close := find_matching_delim_skip_quotes(bound, after, `(`, `)`)
+				if close > after && close < bound.len {
+					all_known = false
+					out << `8`
+					changed = true
+					i = close + 1
+					continue
+				}
+			}
+			if !(after < bound.len && bound[after] == `(`) && word !in ['true', 'false'] {
+				word_id := flat.source_type_id(word)
+				if word.starts_with('C.') && word.len > 2 {
+					if tc.fixed_array_bound_type_diagnostic(word, word_id) == none {
+						all_known = false
+						out << `8`
+						changed = true
+						i = end
+						continue
+					}
+				} else if word.contains('.') {
+					prefix_id := flat.source_type_syntax(word_id).first_dot_prefix()
+					if tc.active_generic_param_id(prefix_id) || prefix_id in state.generic_params {
+						all_known = false
+						out << `8`
+						changed = true
+						i = end
+						continue
+					}
+				}
+				if tc.const_int_value(word, []string{}) == none {
+					mut seen := map[string]bool{}
+					if tc.const_name_is_compile_time_int(word, tc.cur_module, mut seen) {
+						all_known = false
+						out << `8`
+						changed = true
+						i = end
+						continue
+					}
+				}
+			}
+			for j in i .. end {
+				out << bound[j]
+			}
+			i = end
+			continue
+		}
+		out << ch
+		i++
+	}
+	return changed, out.bytestr(), all_known
+}
+
+fn skip_quoted_literal(s string, start int) int {
+	quote := s[start]
+	mut i := start + 1
+	for i < s.len {
+		if s[i] == `\\` && i + 1 < s.len {
+			i += 2
+			continue
+		}
+		if s[i] == quote {
+			return i + 1
+		}
+		i++
+	}
+	return s.len
+}
+
+fn find_matching_delim_skip_quotes(s string, start int, open_ch u8, close_ch u8) int {
+	mut depth := 1
+	mut i := start + 1
+	for i < s.len {
+		ch := s[i]
+		if ch in [`'`, `"`, `\``] {
+			i = skip_quoted_literal(s, i)
+			continue
+		}
+		if ch == open_ch {
+			depth++
+		} else if ch == close_ch {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+		i++
+	}
+	return s.len
+}
+
+fn (tc &TypeChecker) fixed_array_bound_pos_in_node(node flat.Node, bound string, mut state FixedArrayBoundScanState) token.Pos {
+	source := tc.source_for_file(node.pos.id) or { return node.pos }
+	start := int_max(0, node.pos.offset)
+	mut end := int_min(node.pos.end, source.len)
+	if start >= end {
+		return node.pos
+	}
+	if node.kind in [.param, .fn_decl, .interface_field] && !source[start..end].contains_u8(`[`) {
+		for end < source.len && source[end] != `\n` && (node.kind != .fn_decl || source[end] != `{`) {
+			end++
+		}
+	}
+	text := source[start..end]
+	for pass in 0 .. 2 {
+		mut i := if pass == 0 { int_max(0, int_min(state.search_offset, text.len)) } else { 0 }
+		for i < text.len {
+			ch := text[i]
+			if ch in [`'`, `"`, `\``] {
+				i = skip_quoted_literal(text, i)
+				continue
+			}
+			if ch == `[` {
+				close := find_matching_delim_skip_quotes(text, i, `[`, `]`)
+				if close > i && close < text.len {
+					raw_inner := text[i + 1..close]
+					trimmed := trimmed_space(raw_inner)
+					written := tc.written_array_bound(text, i, bound)
+					if trimmed == bound || (bound.contains('.') && trimmed == trimmed_space(written)) {
+						mut inner_start := i + 1
+						for inner_start < close && text[inner_start] in [` `, `\t`, `\n`, `\r`] {
+							inner_start++
+						}
+						mut inner_end := close
+						for inner_end > inner_start && text[inner_end - 1] in [` `, `\t`, `\n`, `\r`] {
+							inner_end--
+						}
+						state.search_offset = close + 1
+						return token.new_span(node.pos.id, start + inner_start, start + inner_end)
+					}
+				}
+			}
+			i++
+		}
+	}
+	// Fallback when the parser rewrote `$d(...)` inside `[...]`: highlight that bracket span.
+	mut i := 0
+	for i < text.len {
+		ch := text[i]
+		if ch in [`'`, `"`, `\``] {
+			i = skip_quoted_literal(text, i)
+			continue
+		}
+		if ch == `[` {
+			close := find_matching_delim_skip_quotes(text, i, `[`, `]`)
+			if close > i && close < text.len && text[i + 1..close].contains('\$d(') {
+				mut inner_start := i + 1
+				for inner_start < close && text[inner_start] in [` `, `\t`, `\n`, `\r`] {
+					inner_start++
+				}
+				mut inner_end := close
+				for inner_end > inner_start && text[inner_end - 1] in [` `, `\t`, `\n`, `\r`] {
+					inner_end--
+				}
+				return token.new_span(node.pos.id, start + inner_start, start + inner_end)
+			}
+		}
+		i++
+	}
+	return tc.fixed_array_bound_pos(node, bound)
 }
 
 fn fixed_array_bound_id(type_id u32) ?u32 {

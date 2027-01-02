@@ -1,0 +1,19 @@
+fn generic_bad[T]() u32 {
+	return sizeof([-1]T)
+}
+
+fn main() {
+	println(sizeof([2][-1]u8))
+	println(sizeof([2][`a`]u8))
+	println(sizeof(&[-1]u8))
+	println(sizeof([][-1]u8))
+	println(sizeof(map[string][-1]u8))
+	println(sizeof(fn ([-1]u8) int))
+	println(sizeof[[`a`]u8]())
+	println(sizeof[[-1]u8]())
+	println(sizeof([sizeof([-1]u8)]u8))
+	println(sizeof([2][-1]u8{}))
+	println(isreftype([-1]u8))
+	println(typeof[[-1]u8]().name)
+	println(generic_bad[u8]())
+}

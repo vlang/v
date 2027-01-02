@@ -1,0 +1,104 @@
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:2:5: error: fixed size cannot be zero or negative (fixed_size: -1)
+    1 | struct BadField {
+    2 |     a [-1]u8
+      |        ~~
+    3 |     b [`a`]u8
+    4 | }
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:3:5: error: non-constant array bound ``a``
+    1 | struct BadField {
+    2 |     a [-1]u8
+    3 |     b [`a`]u8
+      |        ~~~
+    4 | }
+    5 |
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:3:5: error: fixed size cannot be zero or negative (fixed_size: 0)
+    1 | struct BadField {
+    2 |     a [-1]u8
+    3 |     b [`a`]u8
+      |        ~~~
+    4 | }
+    5 |
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:6:19: error: fixed size cannot be zero or negative (fixed_size: -1)
+    4 | }
+    5 | 
+    6 | type BadAlias1 = [-1]u8
+      |                   ~~
+    7 | type BadAlias2 = [`a`]u8
+    8 |
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:7:19: error: non-constant array bound ``a``
+    5 | 
+    6 | type BadAlias1 = [-1]u8
+    7 | type BadAlias2 = [`a`]u8
+      |                   ~~~
+    8 | 
+    9 | fn bad_param(x [-1]u8) {
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:7:19: error: fixed size cannot be zero or negative (fixed_size: 0)
+    5 | 
+    6 | type BadAlias1 = [-1]u8
+    7 | type BadAlias2 = [`a`]u8
+      |                   ~~~
+    8 | 
+    9 | fn bad_param(x [-1]u8) {
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:9:17: error: fixed size cannot be zero or negative (fixed_size: -1)
+    7 | type BadAlias2 = [`a`]u8
+    8 | 
+    9 | fn bad_param(x [-1]u8) {
+      |                 ~~
+   10 |     _ = x
+   11 | }
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:20:18: error: fixed size cannot be zero or negative (fixed_size: 0)
+   18 | 
+   19 | fn main() {
+   20 |     println(sizeof([sizeof(int) - sizeof(int)]u8))
+      |                     ~~~~~~~~~~~~~~~~~~~~~~~~~
+   21 |     println(sizeof([sizeof(i64) - 100]u8))
+   22 |     println(sizeof([sizeof([4]u8) - 10]u8))
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:21:18: error: fixed size cannot be zero or negative (fixed_size: -92)
+   19 | fn main() {
+   20 |     println(sizeof([sizeof(int) - sizeof(int)]u8))
+   21 |     println(sizeof([sizeof(i64) - 100]u8))
+      |                     ~~~~~~~~~~~~~~~~~
+   22 |     println(sizeof([sizeof([4]u8) - 10]u8))
+   23 |     println(sizeof([sizeof(BadUnknownType)]u8))
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:22:18: error: fixed size cannot be zero or negative (fixed_size: -6)
+   20 |     println(sizeof([sizeof(int) - sizeof(int)]u8))
+   21 |     println(sizeof([sizeof(i64) - 100]u8))
+   22 |     println(sizeof([sizeof([4]u8) - 10]u8))
+      |                     ~~~~~~~~~~~~~~~~~~
+   23 |     println(sizeof([sizeof(BadUnknownType)]u8))
+   24 |     println(sizeof([$d('neg_d', -1)]u8))
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:23:25: error: unknown type `BadUnknownType`
+   21 |     println(sizeof([sizeof(i64) - 100]u8))
+   22 |     println(sizeof([sizeof([4]u8) - 10]u8))
+   23 |     println(sizeof([sizeof(BadUnknownType)]u8))
+      |                            ~~~~~~~~~~~~~~
+   24 |     println(sizeof([$d('neg_d', -1)]u8))
+   25 |     println(sizeof([$d('zero_d', 0)]u8))
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:24:18: error: fixed size cannot be zero or negative (fixed_size: -1)
+   22 |     println(sizeof([sizeof([4]u8) - 10]u8))
+   23 |     println(sizeof([sizeof(BadUnknownType)]u8))
+   24 |     println(sizeof([$d('neg_d', -1)]u8))
+      |                     ~~~~~~~~~~~~~~~
+   25 |     println(sizeof([$d('zero_d', 0)]u8))
+   26 |     println(sizeof([dyn_len]u8))
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:25:18: error: fixed size cannot be zero or negative (fixed_size: 0)
+   23 |     println(sizeof([sizeof(BadUnknownType)]u8))
+   24 |     println(sizeof([$d('neg_d', -1)]u8))
+   25 |     println(sizeof([$d('zero_d', 0)]u8))
+      |                     ~~~~~~~~~~~~~~~
+   26 |     println(sizeof([dyn_len]u8))
+   27 |     println(sizeof(BadField))
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:26:18: error: non-constant array bound `dyn_len`
+   24 |     println(sizeof([$d('neg_d', -1)]u8))
+   25 |     println(sizeof([$d('zero_d', 0)]u8))
+   26 |     println(sizeof([dyn_len]u8))
+      |                     ~~~~~~~
+   27 |     println(sizeof(BadField))
+   28 |     println(sizeof(BadAlias1))
+vlib/v/checker/tests/sizeof_fixed_array_decl_and_expr_err.vv:26:18: error: fixed size cannot be zero or negative (fixed_size: 0)
+   24 |     println(sizeof([$d('neg_d', -1)]u8))
+   25 |     println(sizeof([$d('zero_d', 0)]u8))
+   26 |     println(sizeof([dyn_len]u8))
+      |                     ~~~~~~~
+   27 |     println(sizeof(BadField))
+   28 |     println(sizeof(BadAlias1))

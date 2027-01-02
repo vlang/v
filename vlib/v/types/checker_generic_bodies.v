@@ -183,6 +183,7 @@ fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx 
 		}
 		if is_visibility_error(err.msg)
 			|| is_generic_return_arity_error(err)
+			|| is_generic_fixed_array_bound_error(err)
 			|| (err.kind == .unknown_type && tc.valid_node_id(err.node)
 				&& tc.a.node(err.node).kind == .comptime_if
 				&& comptime_cond_has_type_test(tc.a.node(err.node).value))
@@ -260,6 +261,18 @@ fn is_generic_return_arity_error(err TypeError) bool {
 		|| (err.msg.starts_with('expected ')
 			&& (err.msg.ends_with(' argument') || err.msg.ends_with(' arguments')
 				|| err.msg.contains(' argument, but got ') || err.msg.contains(' arguments, but got ')))
+}
+
+fn is_generic_fixed_array_bound_error(err TypeError) bool {
+	if err.kind != .assignment_mismatch {
+		return false
+	}
+	return err.msg.starts_with('fixed size cannot be zero or negative')
+		|| err.msg.starts_with('non-constant array bound `')
+		|| err.msg == 'only integer types are allowed'
+		|| err.msg == 'fixed array size cannot use non-constant value'
+		|| err.msg == 'only \$d() is supported as fixed array size quantifier at compile time'
+		|| err.msg.ends_with('has to be casted to integer to be used as size')
 }
 
 // is_visibility_error reports whether `msg` says that a module uses what is

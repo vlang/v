@@ -1,0 +1,27 @@
+const neg_len = -1
+const zero_len = 0
+const str_len = 'abc'
+const bool_len = true
+const float_len = 1.5
+
+enum SizeEnum {
+	a = 3
+}
+
+fn main() {
+	n := 4
+	_ = n
+	println(sizeof([`a`]u8))
+	println(sizeof([-1]u8))
+	println(sizeof([0]u8))
+	println(sizeof(['a']u8))
+	println(sizeof([true]u8))
+	println(sizeof([1.5]u8))
+	println(sizeof([n]u8))
+	println(sizeof([neg_len]u8))
+	println(sizeof([zero_len]u8))
+	println(sizeof([str_len]u8))
+	println(sizeof([bool_len]u8))
+	println(sizeof([float_len]u8))
+	println(sizeof([SizeEnum.a]u8))
+}
