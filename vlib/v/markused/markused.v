@@ -3687,11 +3687,12 @@ pub fn is_trivial_literal_output_program(a &flat.FlatAst, diagnostic_files map[s
 
 // enqueue_main_module_roots supports enqueue main module roots handling for markused.
 fn enqueue_main_module_roots(fn_decls map[string]FnDeclInfo, mut used map[string]bool, mut queue []string) {
-	for name, info in fn_decls {
-		if info.module != 'main' || name != 'main' {
-			continue
+	// Only the key `main` can name the entry point: read it instead of
+	// visiting (and copying the name of) every declaration.
+	if info := fn_decls['main'] {
+		if info.module == 'main' {
+			enqueue('main', mut used, mut queue)
 		}
-		enqueue(name, mut used, mut queue)
 	}
 }
 
@@ -5939,6 +5940,7 @@ fn enqueue_function_value_selectors(a &flat.FlatAst, collector CallCollector, fn
 	}
 }
 
+@[direct_array_access]
 fn enqueue_function_value_selectors_with_entry_main(a &flat.FlatAst, collector CallCollector, fn_decls map[string]FnDeclInfo, mut used map[string]bool, mut queue []string) {
 	// The parser's index lists the file nodes it made, the only ones with
 	// children. It replaces the scan of every node up to the last of them when
@@ -5952,6 +5954,11 @@ fn enqueue_function_value_selectors_with_entry_main(a &flat.FlatAst, collector C
 		scan_start = int(a.file_node_ids.last()) + 1
 	}
 	for file_idx in scan_start .. a.nodes.len {
+		// Only file nodes matter. Test the kind here: the call copies the
+		// collector, and this loop can visit every node of the program.
+		if a.nodes[file_idx].kind != .file {
+			continue
+		}
 		enqueue_function_value_selectors_in_file(a, collector, fn_decls, file_idx, mut used, mut
 			queue)
 	}
