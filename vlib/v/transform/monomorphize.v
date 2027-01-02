@@ -994,6 +994,23 @@ fn (t &Transformer) explicit_generic_fn_value_decl_candidates(id NodeId, base_id
 	if !is_selector(base) || isnil(t.tc) {
 		return []string{}
 	}
+	mut static_candidates := []string{}
+	if resolved := t.tc.resolved_call_name(id) {
+		if _, _ := flat.decode_static_type_method_name(resolved) {
+			static_candidates << resolved
+		}
+	}
+	for type_name in t.generic_static_assoc_type_candidates(t.first_child(base)) {
+		for method_spelling in generic_call_name_spellings(base.value_text()) {
+			key := generic_fn_decl_base_value(flat.encode_static_type_method_name(source_type_name(type_name), method_spelling))
+			if key !in static_candidates {
+				static_candidates << key
+			}
+		}
+	}
+	if static_candidates.len > 0 {
+		return static_candidates
+	}
 	qualifier_id := t.first_child(base)
 	qualifier := t.a.node(qualifier_id)
 	if qualifier.kind != .ident {
@@ -7307,6 +7324,9 @@ fn (t &Transformer) generic_fn_value_base_may_match(id NodeId, base_id NodeId, b
 	if base.kind != .ident && base.kind != .selector { return false }
 	if t.generic_decl_name_tails_count != decls.len || decls.len != t.generic_fn_decls_cache.len
 		|| !t.generic_name_cannot_spell_decl(base.value_text()) {
+		return true
+	}
+	if base.kind == .selector && t.generic_static_method_names[base.value_text()] {
 		return true
 	}
 	if base.kind != .ident || isnil(t.tc) { return false }

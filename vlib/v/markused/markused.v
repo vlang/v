@@ -7128,9 +7128,9 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
 						calls << generic_fn
 						uses_generics = true
 					} else if base.kind == .selector {
-						// A generic method named on a value with its type arguments,
-						// `h.first[int]`: the method the check resolved it to (see
-						// types.TypeChecker.check_generic_method_value).
+						// A generic method named on a value or on its type with its type
+						// arguments, `h.first[int]` or `Row.kind[int]`: the method the
+						// check resolved it to (see types.TypeChecker.check_index).
 						if name := c.tc.resolved_call_name(child_id) {
 							if (c.tc.fn_generic_params[name] or { []u32{} }).len > 0 {
 								calls << name

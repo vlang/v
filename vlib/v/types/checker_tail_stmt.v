@@ -9064,6 +9064,15 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 	}
 	if generic_fn_type := tc.explicit_generic_fn_value_type(node) {
 		tc.check_generic_fn_value_constraints(id, node)
+		if generic_base_node.kind == .selector {
+			if name := tc.generic_call_base_name(generic_base_node) {
+				if _, _ := flat.decode_static_type_method_name(name) {
+					// The static method it names, for markused and the monomorphization:
+					// its type can share its name with types of other modules.
+					tc.remember_resolved_call(id, name)
+				}
+			}
+		}
 		tc.register_synth_type(id, generic_fn_type)
 		return
 	}
@@ -10896,10 +10905,32 @@ fn (tc &TypeChecker) static_assoc_fn_key_for_base(type_ident_id u32, method stri
 		&& !tc.transform_static_method_names[method] {
 		return none
 	}
+	// A type that this file imports by name or that this module declares hides a type
+	// of `main` with the same name, whose key is the bare name.
+	qualified_id := tc.qualify_type_name(type_ident_id)
+	owner_id := tc.resolve_selective_import_type_symbol_id(type_ident_id) or {
+		if qualified_id != type_ident_id && tc.static_assoc_type_known(qualified_id) {
+			qualified_id
+		} else {
+			u32(0)
+		}
+	}
 	mut direct_candidates := []u32{}
+	if owner_id != 0 {
+		tc.add_static_assoc_type_candidate(mut direct_candidates, owner_id)
+		for type_id in direct_candidates {
+			key := flat.encode_static_type_method_name(flat.source_type_name(type_id), method)
+			if key in tc.fn_ret_types {
+				return key
+			}
+		}
+		// A substituted generic argument can name the type of `main` all the same.
+		if !tc.resolution_type_mode {
+			return none
+		}
+	}
 	tc.add_static_assoc_type_candidate(mut direct_candidates, type_ident_id)
-	tc.add_static_assoc_type_candidate(mut direct_candidates,
-		tc.qualify_type_name(type_ident_id))
+	tc.add_static_assoc_type_candidate(mut direct_candidates, qualified_id)
 	for type_id in direct_candidates {
 		key := flat.encode_static_type_method_name(flat.source_type_name(type_id), method)
 		if tc.fn_signature_known(key) {
