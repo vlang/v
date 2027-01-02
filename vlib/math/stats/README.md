@@ -23,3 +23,9 @@ ordinary inputs also receive a Halley refinement. A NaN evaluation input returns
 Gaussian evaluation scales differences, densities, and affine inverse values to avoid
 intermediate overflow or underflow for finite parameters. Final values can still overflow or
 underflow when the mathematical result lies outside the floating-point range.
+
+`RunningStats` accumulates online single-pass statistics (`mean`, `population_variance`,
+`sample_variance`, `population_stddev`, `sample_stddev`, `min`, `max`) using Welford's recurrence
+and supports parallel combination via Chan's `merge`. `median_absolute_deviation`, `trimmed_mean`,
+and `spearman_correlation` provide robust dispersion, outlier-resistant location, and monotonic
+rank-order correlation (ported from `vlang-science/vsl`).
