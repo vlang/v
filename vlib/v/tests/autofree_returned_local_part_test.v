@@ -2,6 +2,7 @@ import os
 
 // A function that returns a part of a local gives its caller a value that it does not free.
 const autofree_returned_local_part_source = "struct Name {
+mut:
 	text  string
 	parts []string
 }
@@ -21,6 +22,7 @@ struct Item {
 type Value = Item | string
 
 struct Leaf {
+mut:
 	text string
 }
 
@@ -171,6 +173,84 @@ fn two_addresses() (Tree, Tree) {
 	return Tree(Pair{double('f'), &leaf}), Tree(Pair{double('g'), &leaf})
 }
 
+struct Note {
+	text ?string
+}
+
+struct NoteRef {
+	next &Note
+}
+
+fn option_and_address() (?string, NoteRef) {
+	note := Note{double('t')}
+	return note.text, NoteRef{&note}
+}
+
+fn count_parts(name Name) ?int {
+	return if name.parts.len == 1 { none } else { name.parts.len }
+}
+
+fn copy_and_error() ?([]string, string, int) {
+	name := new_name('p')
+	return name.parts, name.text, count_parts(name)?
+}
+
+fn rename(mut leaf Leaf) int {
+	leaf.text = double('n')
+	return 1
+}
+
+fn (mut leaf Leaf) try_rename() !string {
+	rename(mut leaf)
+	return double('r')
+}
+
+// The copy of the local has the changes of the slots before it, and not those after it.
+fn change_and_local() (int, Leaf, Link) {
+	mut leaf := Leaf{double('p')}
+	return rename(mut leaf), leaf, Link(Ref{double('f'), &leaf})
+}
+
+fn address_change_and_local() !(Ref, string, Link) {
+	mut leaf := Leaf{double('p')}
+	return Ref{double('f'), &leaf}, leaf.try_rename()!, leaf
+}
+
+fn local_and_change() (Leaf, int, Ref) {
+	mut leaf := Leaf{double('p')}
+	return leaf, rename(mut leaf), Ref{double('f'), &leaf}
+}
+
+fn change_and_branch(use_leaf bool) (int, Leaf, Ref) {
+	mut leaf := Leaf{double('p')}
+	return rename(mut leaf), if use_leaf { leaf } else { Leaf{'z'} }, Ref{double('f'), &leaf}
+}
+
+fn change_and_field() (int, []string) {
+	mut name := new_name('p')
+	return name.add(), name.parts
+}
+
+fn (mut name Name) add() int {
+	name.parts << double('n')
+	return name.parts.len
+}
+
+fn check_changed() ! {
+	count, leaf, link := change_and_local()
+	assert count == 1 && leaf.text == 'nn' && link_text(link) == 'ffnn'
+	ref, text, copied := address_change_and_local()!
+	assert link_text(ref) == 'ffnn' && text == 'rr' && link_text(copied) == 'nn'
+	before, _, changed := local_and_change()
+	assert before.text == 'pp' && link_text(changed) == 'ffnn'
+	_, branch, next := change_and_branch(true)
+	assert branch.text == 'nn' && link_text(next) == 'ffnn'
+	len, parts := change_and_field()
+	assert len == 2 && parts == ['pp', 'nn']
+	option, note := option_and_address()
+	assert option or { '' } == 'tt' && note.next.text or { '' } == 'tt'
+}
+
 // Each of these functions frees one slot of the result and gives the other one back.
 fn first_slot(kind int) Tree {
 	if kind == 0 {
@@ -229,6 +309,13 @@ fn main() {
 	use_or()
 	use_or()
 	eprintln('END or')
+	eprintln('BEGIN error')
+	for _ in 0 .. 2 {
+		if _, _, _ := copy_and_error() {
+			assert false
+		}
+	}
+	eprintln('END error')
 	for _ in 0 .. 3 {
 		tree := new_tree()
 		assert tree_text(tree) == 'ffpp'
@@ -247,6 +334,9 @@ fn main() {
 	more := [double('1'), double('2'), double('3')]
 	assert link_text(link) == 'ffpp'
 	assert others.len == more.len
+	for _ in 0 .. 3 {
+		check_changed()!
+	}
 	println('ok')
 }
 "
@@ -270,7 +360,7 @@ fn test_autofree_returned_local_part() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['or'] {
+		for name in ['or', 'error'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

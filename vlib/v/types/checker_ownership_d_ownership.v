@@ -23030,7 +23030,9 @@ fn (mut tc TypeChecker) ownership_return_keeps_addressed_local(ret flat.Node, ex
 	}
 	typ := tc.resolve_type(id)
 	if !tc.ownership_type_requires_destruction(typ) { return false }
-	if tc.ownership_cur_fn_is_manualfree() || !tc.ownership_autofree_value_can_be_copied(id, typ) {
+	// The transformer copies the payload of an option, not a whole option.
+	if tc.ownership_cur_fn_is_manualfree() || unalias_type(typ) is OptionType
+		|| !tc.ownership_autofree_value_can_be_copied(id, typ) {
 		mut names := []string{}
 		for i in 0 .. slot_idx {
 			prev_id := tc.ownership_unwrap_expr(tc.a.child(&ret, i))
