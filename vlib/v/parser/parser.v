@@ -9136,6 +9136,11 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 		}
 		return p.parse_comptime_match(false, true)
 	}
+	if p.tok == .key_else {
+		p.record_diagnostic_span('invalid expression: unexpected `\$else`', dollar_pos, p.tok_end)
+		p.next()
+		return p.add(flat.NodeKind.empty)
+	}
 	if p.tok == .name && p.lit == 'd' {
 		p.next()
 		if p.tok != .lpar {
@@ -11531,6 +11536,14 @@ fn (mut p Parser) match_branch() flat.NodeId {
 	if p.tok == .key_else {
 		is_else = true
 		p.next()
+	} else if p.tok == .dollar && p.peek() == .key_else {
+		dollar_pos := p.tok_pos
+		p.next()
+		else_end := p.tok_end
+		p.next()
+		p.record_diagnostic_span('`\$else` can only be used in a comptime `\$match`, use `else` instead',
+			dollar_pos, else_end)
+		is_else = true
 	} else {
 		// A `$tmpl()` / `$veb.html()` in a branch condition value is evaluated in place
 		// (conditionally, like a short-circuit operand), so lower it to an inline closure

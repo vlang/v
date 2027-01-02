@@ -1,0 +1,27 @@
+fn main() {
+	match @OS {
+		'nope' { println('nope') }
+		$else { println('other') }
+	}
+	match @OS {
+		'nope' { println('nope') }
+		$else {
+			println('other')
+		}
+	}
+	s := 'b'
+	n := match s {
+		'a' { 1 }
+		$else { 2 }
+	}
+	m := match s {
+		'a' { 1 }
+		$else {
+			2
+		}
+	}
+	match s {
+		'a', $else { println('comma') }
+	}
+	println(n + m)
+}
