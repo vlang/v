@@ -224,6 +224,12 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 		decl := tc.visible_mutation_fn_decl(name, '') or { continue }
 		if decl.idx in tc.ownership.temporary_summaries { continue }
 		id := flat.NodeId(decl.idx)
+		// A C function also has its bare name here, so `getenv` of `C.getenv` finds the
+		// declaration of `os.getenv`. That needs its own parameter types.
+		if !name.contains('.') {
+			qualified := checker_qualified_fn_name(decl.mod, tc.a.node(id).value)
+			if qualified != name && qualified in tc.fn_param_types { continue }
+		}
 		mut summary := OwnershipTemporarySummary{}
 		if result := tc.fn_ret_types[name] {
 			if tc.ownership_type_requires_destruction(result)
