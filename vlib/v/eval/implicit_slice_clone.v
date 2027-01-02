@@ -5,7 +5,7 @@ import v.flat
 // Checked programs carry the transform's clone marker. Early $comptime and
 // run_text execute parsed trees, so retain the same direct storage rule there.
 fn (e &Eval) slice_expression_value(id flat.NodeId, node &flat.Node, container Value, start int, end int) !Value {
-	value := e.slice_value(container, start, end)!
+	value := e.slice_value(container, start, end, node.op == .gated_index)!
 	if value is ArrayValue && e.slice_needs_implicit_clone(id, node) {
 		return e.array_clone(value)!
 	}
