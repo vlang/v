@@ -2835,6 +2835,50 @@ fn (tc &TypeChecker) decl_assign_binds_strings_builder(a &flat.FlatAst, node &fl
 	return lhs.kind == .ident && tc.expr_is_strings_new_builder_call(a.child(node, 1))
 }
 
+// node_index_classes has, for every node kind, node_index_special when
+// fill_node_indexes_range records more of a node of that kind than its
+// children, and node_index_statement when it does not use them as values.
+const node_index_special = u8(1)
+const node_index_statement = u8(2)
+const node_index_classes = build_node_index_classes()
+
+fn build_node_index_classes() [256]u8 {
+	mut classes := [256]u8{}
+	for kind_id in 0 .. 256 {
+		// NodeKind has a byte representation; unused slots get no class.
+		kind := unsafe { flat.NodeKind(kind_id) }
+		if kind in [.directive, .decl_assign, .postfix, .for_in_stmt, .comptime_for, .break_stmt,
+			.continue_stmt, .goto_stmt, .label_stmt, .map_init, .struct_decl] {
+			classes[kind_id] |= node_index_special
+		}
+		if kind in [.expr_stmt, .block, .match_branch, .fn_decl, .comptime_for] {
+			classes[kind_id] |= node_index_statement
+		}
+	}
+	return classes
+}
+
+// node_index_costs is what a node of each kind adds to the check cost of its
+// function, beyond one for itself and two for each child.
+const node_index_costs = build_node_index_costs()
+
+fn build_node_index_costs() [256]u8 {
+	mut costs := [256]u8{}
+	for kind_id in 0 .. 256 {
+		kind := unsafe { flat.NodeKind(kind_id) }
+		costs[kind_id] = match kind {
+			.index { u8(64) }
+			.call { u8(8) }
+			.selector { u8(4) }
+			.infix { u8(8) }
+			.for_stmt, .for_in_stmt { u8(64) }
+			.if_expr, .match_stmt { u8(16) }
+			else { u8(0) }
+		}
+	}
+	return costs
+}
+
 // Ranges start immediately after a declaration, where the running cost resets.
 @[direct_array_access]
 fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end int, collect_parents bool) NodeIndexChunk {
@@ -2849,33 +2893,34 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 	}
 	for parent_idx in start .. end {
 		node := a.node(flat.NodeId(parent_idx))
-		// Only the few declarations that bind a builder have metadata to replay;
-		// deciding it here keeps the replay from revisiting every declaration.
-		if node.kind == .directive
-			|| (node.kind == .decl_assign && tc.decl_assign_binds_strings_builder(a, node)) {
-			chunk.metadata_node_ids << parent_idx
-		}
-		if node.kind in [.postfix, .for_in_stmt, .comptime_for, .break_stmt, .continue_stmt,
-			.goto_stmt, .label_stmt, .map_init] {
-			chunk.preflight_node_ids << parent_idx
-			if node.kind == .label_stmt {
-				chunk.label_count++
+		// One table lookup tells the few kinds with more to record from the rest.
+		kind_class := node_index_classes[int(node.kind)]
+		if kind_class & node_index_special != 0 {
+			// Only the few declarations that bind a builder have metadata to replay;
+			// deciding it here keeps the replay from revisiting every declaration.
+			if node.kind == .directive
+				|| (node.kind == .decl_assign && tc.decl_assign_binds_strings_builder(a, node)) {
+				chunk.metadata_node_ids << parent_idx
+			}
+			if node.kind in [.postfix, .for_in_stmt, .comptime_for, .break_stmt, .continue_stmt,
+				.goto_stmt, .label_stmt, .map_init] {
+				chunk.preflight_node_ids << parent_idx
+				if node.kind == .label_stmt {
+					chunk.label_count++
+				}
+			}
+			if node.kind == .goto_stmt {
+				chunk.has_goto_nodes = true
+			}
+			if node.kind == .struct_decl
+				&& (is_anonymous_aggregate_name(node.value) || node.value.contains('@local@')) {
+				chunk.synthetic_type_ids << parent_idx
 			}
 		}
 		if profile_fn_costs {
 			// Node count alone severely underestimates index-heavy and control-flow
 			// functions, which leaves one parallel checker worker running last.
-			mut node_cost := 1 + int(node.children_count) * 2
-			node_cost += match node.kind {
-				.index { 64 }
-				.call { 8 }
-				.selector { 4 }
-				.infix { 8 }
-				.for_stmt, .for_in_stmt { 64 }
-				.if_expr, .match_stmt { 16 }
-				else { 0 }
-			}
-			fn_cost += node_cost
+			fn_cost += 1 + int(node.children_count) * 2 + int(node_index_costs[int(node.kind)])
 			class := source_node_classes[int(node.kind)]
 			transform_cost += int(class & source_weight_mask)
 			if class & source_event != 0 {
@@ -2898,14 +2943,7 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 				transform_cost = 0
 			}
 		}
-		if node.kind == .goto_stmt {
-			chunk.has_goto_nodes = true
-		}
-		if node.kind == .struct_decl
-			&& (is_anonymous_aggregate_name(node.value) || node.value.contains('@local@')) {
-			chunk.synthetic_type_ids << parent_idx
-		}
-		value_used := node.kind !in [.expr_stmt, .block, .match_branch, .fn_decl, .comptime_for]
+		value_used := kind_class & node_index_statement == 0
 		index_parents := collect_parents && node.children_start >= 0
 			&& int(node.children_start) + int(node.children_count) <= a.children.len
 		for child_idx in 0 .. node.children_count {
