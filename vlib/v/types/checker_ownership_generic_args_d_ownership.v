@@ -352,10 +352,157 @@ pub fn (tc &TypeChecker) ownership_param_is_generic_mut_value(param &flat.Node) 
 		&& tc.type_text_has_generic_placeholder(param.typ)
 }
 
+// ownership_generic_body_copies_param reports whether the body of a generic function copies its
+// by-value parameter `param` wherever it stores it (see ownership_generic_param_copies). `typ` is
+// the type of the parameter in an instance of the function. The caller copies a struct or a sum
+// type instead when it is the argument of a `T` (see ownership_generic_arg_is_copied).
+pub fn (tc &TypeChecker) ownership_generic_body_copies_param(param &flat.Node, typ Type) bool {
+	if !tc.autofree_mode || param.kind != .param || param.is_mut || param.op == .amp
+		|| param.value == '' || flat.source_type_name(param.typ).starts_with('...') {
+		return false
+	}
+	return match unalias_type(typ) {
+		Array, Map { true }
+		Struct, SumType { !tc.type_text_has_generic_placeholder(param.typ) }
+		else { false }
+	} && tc.ownership_autofree_value_can_be_copied(flat.empty_node, typ)
+}
+
+// ownership_generic_param_copies returns each read of a parameter in `names` by which the body of
+// the generic function `decl` stores it in another value that the caller can get. `return items`
+// is not one of them, because the caller knows that it gets its argument back.
+pub fn (tc &TypeChecker) ownership_generic_param_copies(decl flat.NodeId, names map[string]bool) map[int]bool {
+	fn_node := tc.a.node(decl)
+	mut locals := map[string]bool{}
+	for child in tc.a.children_of(fn_node) {
+		tc.ownership_generic_stored_locals(child, false, mut locals)
+	}
+	mut copies := map[int]bool{}
+	for child in tc.a.children_of(fn_node) {
+		tc.ownership_generic_stored_reads(child, names, locals, false, false, mut copies)
+	}
+	return copies
+}
+
+// ownership_generic_child_is_stored reports whether child `i` of `node` becomes a part of the value
+// of `node`, or of a target that `node` assigns. `stored` tells whether the value of `node` is
+// stored itself.
+fn ownership_generic_child_is_stored(node &flat.Node, i int, stored bool) bool {
+	return match node.kind {
+		.return_stmt { true }
+		.infix { i == 1 && node.op == .left_shift }
+		.assign, .selector_assign, .index_assign, .decl_assign { i % 2 == 1 }
+		.if_expr, .match_stmt { stored && i > 0 }
+		// The last statement is the value of a branch.
+		.block, .match_branch { stored && i == node.children_count - 1 }
+		.paren, .cast_expr, .expr_stmt, .or_expr, .comptime_if, .field_init, .array_literal,
+		.map_init, .struct_init {
+			stored
+		}
+		else { false }
+	}
+}
+
+// ownership_generic_stored_locals adds each variable below `id` that is returned or stored to
+// `locals`.
+fn (tc &TypeChecker) ownership_generic_stored_locals(id flat.NodeId, stored bool, mut locals map[string]bool) {
+	if !tc.valid_node_id(id) { return }
+	node := tc.a.node(id)
+	if node.kind == .ident && stored { locals[node.value] = true }
+	for i, child in tc.a.children_of(node) {
+		tc.ownership_generic_stored_locals(child, ownership_generic_child_is_stored(node, i, stored), mut
+			locals)
+	}
+}
+
+// ownership_generic_stored_reads adds each read of a parameter in `names` that becomes a part of
+// another value to `copies`: an element or a field of a stored value (`in_value`), or the new
+// value of an element or a field. A value in a local variable is only stored if the variable is in
+// `locals`.
+fn (tc &TypeChecker) ownership_generic_stored_reads(id flat.NodeId, names map[string]bool, locals map[string]bool, stored bool, in_value bool, mut copies map[int]bool) {
+	if !tc.valid_node_id(id) { return }
+	node := tc.a.node(id)
+	if node.kind == .fn_literal {
+		// A captured parameter has the same name in the body of a closure.
+		mut inner := names.clone()
+		for child in tc.a.children_of(node) {
+			if tc.a.node(child).kind == .param { inner.delete(tc.a.node(child).value) }
+		}
+		for child in tc.a.children_of(node) {
+			// The closure frees the values that it captures.
+			is_capture := tc.a.node(child).kind == .ident && !tc.a.node(child).is_mut
+			tc.ownership_generic_stored_reads(child, inner, locals, is_capture, is_capture, mut copies)
+		}
+		return
+	}
+	if node.kind == .ident {
+		if stored && in_value && names[node.value] { copies[int(id)] = true }
+		return
+	}
+	for i, child in tc.a.children_of(node) {
+		mut child_stored := ownership_generic_child_is_stored(node, i, stored)
+		mut child_in_value := in_value && child_stored
+		if node.kind == .struct_init && child_stored
+			&& tc.ownership_generic_field_is_borrowed(id, tc.a.child_node(node, i).value) {
+			continue
+		}
+		match node.kind {
+			.field_init, .array_literal, .map_init, .struct_init, .infix {
+				child_in_value = child_stored
+			}
+			.assign, .selector_assign, .index_assign, .decl_assign {
+				if child_stored {
+					target := tc.a.child_node(node, i - 1)
+					child_stored = target.kind != .ident || locals[target.value]
+					child_in_value = target.kind != .ident && node.op == .assign
+				}
+			}
+			else {}
+		}
+		tc.ownership_generic_stored_reads(child, names, locals, child_stored, child_in_value, mut
+			copies)
+	}
+}
+
 // ownership_type_can_be_copied_in_generic reports whether a generic body can copy a struct or a
 // sum of the type `typ`.
 pub fn (tc &TypeChecker) ownership_type_can_be_copied_in_generic(typ Type) bool {
 	clean := unalias_type(typ)
 	return (clean is Struct || clean is SumType)
 		&& tc.ownership_autofree_value_can_be_copied(flat.empty_node, typ)
+}
+
+// ownership_generic_field_is_borrowed reports whether the type of the literal `init` has its own
+// `free()`, which does not use the field `name`. Such a field refers to a value that something else
+// owns, as in `arrays.ReverseIterator`, whose `next()` gives references to the elements of the
+// caller. A copy of the value would break that, and nothing would free it.
+fn (tc &TypeChecker) ownership_generic_field_is_borrowed(init flat.NodeId, name string) bool {
+	if name == '' { return false }
+	typ := unalias_type(tc.resolve_type(init))
+	if typ !is Struct { return false }
+	type_name := flat.source_type_name(typ.source_type_id()).all_before('[')
+	mut module_name := ''
+	mut found := false
+	for idx in tc.top_level_idx {
+		node := tc.a.nodes[idx]
+		if node.kind == .module_decl { module_name = node.value }
+		if node.kind != .fn_decl || node.children_count == 0 || !node.value.ends_with('.free') {
+			continue
+		}
+		receiver := node.value.all_before_last('.').all_before('[')
+		if receiver != type_name
+			&& '${tc.ownership_node_module(node, module_name)}.${receiver}' != type_name {
+			continue
+		}
+		if tc.ownership_reads_field(flat.NodeId(idx), name) { return false }
+		found = true
+	}
+	return found
+}
+
+fn (tc &TypeChecker) ownership_reads_field(id flat.NodeId, name string) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	return (node.kind == .selector && node.value == name)
+		|| tc.a.children_of(node).any(tc.ownership_reads_field(it, name))
 }

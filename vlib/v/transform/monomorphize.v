@@ -5365,6 +5365,7 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		})
 	}
 	t.copy_generic_string_params(clone_id)
+	t.copy_generic_container_params(decl.id, clone_id)
 	t.copy_generic_mut_params(decl.id, clone_id)
 	t.a.specialized_fn_nodes[int(clone_id)] = true
 	t.a.specialized_fn_modules[int(clone_id)] = decl.module
@@ -5457,6 +5458,29 @@ fn (mut t Transformer) copy_generic_string_params(clone_id NodeId) {
 	if names.len == 0 { return }
 	for i in 0 .. clone.children_count {
 		t.copy_stored_string_reads(t.child(clone, i), names, false)
+	}
+}
+
+// copy_generic_container_params makes the instance `clone_id` of the generic function `decl_id`
+// copy a by-value array, map or struct parameter wherever its body stores it in another value that
+// the caller can get, as in `return Box{items}` or `list << items`. As for a string (see
+// copy_generic_string_params), the checker recorded no copy, and the caller frees both the argument
+// and the other value.
+fn (mut t Transformer) copy_generic_container_params(decl_id NodeId, clone_id NodeId) {
+	if isnil(t.tc) || !t.tc.autofree_mode { return }
+	decl := t.node_value(decl_id)
+	clone := t.node_value(clone_id)
+	mut names := map[string]bool{}
+	for i in 0 .. clone.children_count {
+		param := t.a.child_node(&clone, i)
+		if i < decl.children_count && param.kind == .param
+			&& t.tc.ownership_generic_body_copies_param(t.a.child_node(&decl, i), t.tc.parse_type(param.typ)) {
+			names[param.value_text()] = true
+		}
+	}
+	if names.len == 0 { return }
+	for id, _ in t.tc.ownership_generic_param_copies(clone_id, names) {
+		t.tc.note_generated_borrowed_read(NodeId(id))
 	}
 }
 

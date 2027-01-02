@@ -244,6 +244,16 @@ pub fn (tc &TypeChecker) ownership_param_is_generic_mut_value(_ &flat.Node) bool
 // ownership_type_can_be_copied_in_generic reports no copies without ownership checking.
 pub fn (tc &TypeChecker) ownership_type_can_be_copied_in_generic(_ Type) bool { return false }
 
+// ownership_generic_body_copies_param reports no copies without ownership checking.
+pub fn (tc &TypeChecker) ownership_generic_body_copies_param(_ &flat.Node, _ Type) bool {
+	return false
+}
+
+// ownership_generic_param_copies returns no copies without ownership checking.
+pub fn (tc &TypeChecker) ownership_generic_param_copies(_ flat.NodeId, _ map[string]bool) map[int]bool {
+	return map[int]bool{}
+}
+
 // generated_read_shares_literals reports no clone metadata without ownership checking.
 pub fn (tc &TypeChecker) generated_read_shares_literals(_ flat.NodeId) bool { return false }
 
