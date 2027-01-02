@@ -7613,7 +7613,11 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 	// `Color.nope`: the enum is a namespace below, which accepts any member, so a
 	// value the enum does not declare would otherwise pass unnoticed.
 	if (base.kind == .ident && tc.ident_may_be_type(base.value)) || imported_enum_id != 0 {
-		base_type_id := if imported_enum_id != 0 { imported_enum_id } else { base.source_value_id() }
+		base_type_id := if imported_enum_id != 0 {
+			imported_enum_id
+		} else {
+			base.source_value_id()
+		}
 		if enum_name_source_id := tc.resolve_enum_name(base_type_id) {
 			if !tc.enum_has_field(enum_name_source_id, node.value)
 				&& !tc.enum_member_is_callable(enum_name_source_id, base_type_id, node.value) {
