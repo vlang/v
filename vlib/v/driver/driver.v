@@ -12085,7 +12085,8 @@ fn v_driver_option_requires_value(option string) bool {
 		'-printfn', '-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns',
 		'-subsystem', '-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon',
 		'-line-info', '-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
-		'-max-generic-instances', '-std', '-c-extensions', '-cxx-std', '-wit']
+		'-print-v-files-manifest', '-max-generic-instances', '-std', '-c-extensions', '-cxx-std',
+		'-wit']
 }
 
 // read_component_wit returns the source of the WIT file of `-component`, which has to be valid
@@ -13168,6 +13169,7 @@ pub fn run(args []string) {
 	mut static_analysis := false
 	mut hide_warnings := false
 	mut print_v_files := false
+	mut cone_manifest := ''
 	mut print_watched_files := false
 	mut only_check_syntax := false
 	mut check_only := false
@@ -13916,6 +13918,13 @@ pub fn run(args []string) {
 		} else if args[i] == '-Wfatal-errors' {
 			fatal_errors = true
 			i++
+		} else if args[i] == '-print-v-files-manifest' && i + 1 < args.len {
+			// Every input goes through the front end that `-print-v-files` uses, up to the
+			// parser. No C compiler or module cache takes part.
+			cone_manifest = args[i + 1]
+			print_v_files = true
+			no_cache = true
+			i += 2
 		} else if args[i] == '-print-v-files' {
 			print_v_files = true
 			i++
@@ -14027,6 +14036,22 @@ pub fn run(args []string) {
 				}
 			}
 			i++
+		}
+	}
+	mut cone_inputs := []ConeInput{}
+	if cone_manifest != '' {
+		if input_file != '' {
+			eprintln('`-print-v-files-manifest` takes its inputs from the manifest, not from the command line')
+			exit(1)
+		}
+		cone_inputs = read_cone_manifest(cone_manifest) or {
+			eprintln('cannot read the `-print-v-files-manifest` file `${cone_manifest}`: ${err.msg()}')
+			exit(1)
+		}
+		input_file = cone_representative(cone_inputs)
+		if input_file == '' {
+			print_rejected_cone_inputs(cone_inputs)
+			return
 		}
 	}
 	// A target manifest is data: read and validate it before the target is
@@ -15021,13 +15046,8 @@ pub fn run(args []string) {
 		// a production benchmark binary in /tmp). The explicit compiler entry owns
 		// this build, so resolve builtin and vlib beside that input instead of VEXE.
 		resolve_vroot_for_input(prefs.vroot, os.real_path(input_file))
-	} else if pref.has_macos_v_caller_environment() && prefs.vexe.len > 0 {
-		// The macOS dispatcher sets VEXE to the invoking compiler. Preserve that
-		// checkout instead of selecting another V checkout around the input. A
-		// compiler produced with `v self -o /other/path` still uses its baked root.
-		embedded_vroot(prefs.vroot, prefs.vexe, input_file)
 	} else {
-		resolve_vroot_for_input(prefs.vroot, input_file)
+		v_entry_vroot(prefs, input_file)
 	}
 	// Cgen derives its root from real source paths, while an input reached through a
 	// symlink (`/tmp` and `/var` on macOS) yields the unresolved spelling. Cached
@@ -16001,6 +16021,22 @@ pub fn run(args []string) {
 	}
 	if no_builtin {
 		builtin_files = []
+	}
+	if cone_manifest != '' {
+		if backend != 'c' || building_v || is_prof || is_trace_calls || is_livemain || is_liveshared
+			|| manifest_preludes.len > 0 || file_list.len > 0 {
+			eprintln('`-print-v-files-manifest` supports the C backend, without compiler builds, profiling, call tracing, live reloading, manifest preludes or file lists')
+			exit(1)
+		}
+		mut implicit_modules := [sync_import_node().value, closure_import_node().value]
+		if check_overflow || check_casts {
+			implicit_modules << overflow_import_node().value
+		}
+		if 'is_coroutine' in prefs.user_defines {
+			implicit_modules << 'coroutines'
+		}
+		print_cone_batch(mut p.a, mut prefs, cone_inputs, builtin_files, implicit_modules)
+		return
 	}
 	if minimal_literal_output && (target.os == 'macos' || native_ssa_backend) {
 		builtin_files = builtin_files.filter(is_minimal_literal_output_builtin_file(it))
@@ -25915,6 +25951,14 @@ fn v_directory_user_files(mut a flat.FlatAst, dir string, prefs &pref.Preference
 	return files
 }
 
+// imported_module_files lists the source files that an import of the module in `dir` loads.
+fn imported_module_files(mut a flat.FlatAst, dir string, prefs &pref.Preferences) []string {
+	return v_directory_user_files(mut a, dir, prefs, false, false) or {
+		prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(dir, prefs.user_defines,
+			prefs.backend, prefs.target))
+	}
+}
+
 fn collect_v_directory_user_files_rec(mut a flat.FlatAst, module_root string, dir string, prefs &pref.Preferences, is_test_command bool, mut seen_dirs map[string]bool, mut seen_files map[string]bool, mut files []string) {
 	if !os.is_dir(dir) {
 		return
@@ -26085,8 +26129,7 @@ fn expand_single_test_file_inputs(mut a flat.FlatAst, user_files []string, prefs
 
 fn same_dir_module_source_files(mut a flat.FlatAst, test_file string, module_name string, prefs &pref.Preferences) []string {
 	dir := os.dir(test_file)
-	mut all_files := prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(dir,
-		prefs.user_defines, prefs.backend, prefs.target))
+	mut all_files := module_dir_v_files(prefs, dir)
 	// A `subdirs` manifest makes several directories one source module. When a
 	// test file sits in one of those virtual directories, include
 	// the complete module instead of only its physical-directory siblings.
@@ -26262,6 +26305,18 @@ fn v_module_resolution_root(input string) string {
 
 fn nearest_vmod_root_for_file(path string) string {
 	return util.nearest_vmod_root(path) or { '' }
+}
+
+// v_entry_vroot returns the V checkout that a build of `input_file` uses, given default
+// preferences.
+fn v_entry_vroot(prefs &pref.Preferences, input_file string) string {
+	if pref.has_macos_v_caller_environment() && prefs.vexe.len > 0 {
+		// The macOS dispatcher sets VEXE to the invoking compiler. Preserve that
+		// checkout instead of selecting another V checkout around the input. A
+		// compiler produced with `v self -o /other/path` still uses its baked root.
+		return embedded_vroot(prefs.vroot, prefs.vexe, input_file)
+	}
+	return resolve_vroot_for_input(prefs.vroot, input_file)
 }
 
 // resolve_vroot_for_input resolves the V repo root for the compiler being built.
@@ -32060,10 +32115,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 			mod_dir_exists := mod_dir.len > 0 && os.is_dir(mod_dir)
 			mod_real_dir := if mod_dir_exists { a.record_source_path(mod_dir) } else { '' }
 			mod_files := if mod_dir_exists {
-				v_directory_user_files(mut a, mod_dir, prefs, false, false) or {
-					prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(mod_dir,
-						prefs.user_defines, prefs.backend, prefs.target))
-				}
+				imported_module_files(mut a, mod_dir, prefs)
 			} else {
 				[]string{}
 			}
