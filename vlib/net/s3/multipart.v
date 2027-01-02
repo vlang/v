@@ -360,11 +360,24 @@ pub fn (c &Client) upload_part(key string, upload_id string, part_number int, da
 			return etag.trim('"')
 		}
 		last_err = new_http_error(resp.status_code, key, resp.body)
+		if !is_transient(last_err) {
+			return last_err
+		}
 		if attempt + 1 < max_attempts {
 			time.sleep((1 << attempt) * 200 * time.millisecond)
 		}
 	}
 	return last_err
+}
+
+// is_transient returns whether the request can succeed when it is sent again.
+// S3 uses status 400 for `RequestTimeout`.
+fn is_transient(err IError) bool {
+	if err is S3Error {
+		return err.status < 400 || err.status >= 500 || err.status in [408, 429]
+			|| err.code == 'RequestTimeout'
+	}
+	return true
 }
 
 // complete_multipart finalizes a multipart upload. Parts must be in ascending

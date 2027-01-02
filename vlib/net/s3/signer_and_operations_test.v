@@ -734,6 +734,54 @@ fn test_empty_multipart_buffer_uses_put() ! {
 	assert request.starts_with('PUT /bucket/empty ')
 }
 
+fn test_upload_part_retries_only_transient_errors() ! {
+	for answer, retried in {
+		'403 Forbidden|AccessDenied':            false
+		'404 Not Found|NoSuchUpload':            false
+		'400 Bad Request|RequestTimeout':        true
+		'429 Too Many Requests|TooManyRequests': true
+		'503 Service Unavailable|SlowDown':      true
+	} {
+		status, code := answer.all_before('|'), answer.all_after('|')
+		mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+		port := listener.addr()!.port()!
+		// The first request fails with `status`, and the second one works.
+		server := spawn fn (mut listener net.TcpListener, status string, code string) ! {
+			body := '<Error><Code>${code}</Code></Error>'
+			for response in [
+				'HTTP/1.1 ${status}\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}',
+				'HTTP/1.1 200 OK\r\nETag: "abc"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n',
+			] {
+				mut conn := listener.accept()!
+				conn.set_read_timeout(5 * time.second)
+				for conn.read_line().trim_space() != '' {
+				}
+				conn.write_string(response) or {}
+				conn.close() or {}
+			}
+		}(mut listener, status, code)
+		client := new_client(Credentials{
+			access_key_id:     'test'
+			secret_access_key: 'test'
+			endpoint:          'http://127.0.0.1:${port}'
+			bucket:            'bucket'
+		})
+		if etag := client.upload_part('key', 'id', 1, []u8{}, PutOptions{}) {
+			assert retried, answer
+			assert etag == 'abc'
+		} else {
+			assert !retried, answer
+			assert err.msg().contains(code)
+			// Nothing was sent again, so the server still waits for a request.
+			mut conn := net.dial_tcp('127.0.0.1:${port}')!
+			conn.write_string('\r\n')!
+			conn.close()!
+		}
+		server.wait()!
+		listener.close()!
+	}
+}
+
 fn test_http_bridge_forwards_range() {
 	mut header := http.new_header()
 	header.set(.range, 'bytes=5-9')
