@@ -7,7 +7,7 @@ import math.bits
 #include "@VMODROOT/jsondoc/scan.h"
 
 fn C.strtod(&char, voidptr) f64
-fn C.viltrum_json_special16(p &u8) u32
+fn C.viltrum_json_copy16(to &u8, p &u8) u32
 
 // Kind is what a JSON value is.
 pub enum Kind as u8 {
@@ -24,11 +24,11 @@ pub enum Kind as u8 {
 // rather than recursed into.
 pub const max_depth = 512
 
-// Node is one value. For a string, off and n are where its bytes are (in the source when
-// raw, else in strs); for an array or object, where its children are in kids (an
-// object's members as key node, value node pairs), how many items or members it has, and
-// in num its room in kids once changed (0 from parse: just its children; edit.v). A raw
-// float is the decimal parse read: num * 10^i32(off), negative when n is 1.
+// Node is one value. For a string, off and n are where its bytes are in strs; for an array
+// or object, where its children are in kids (an object's members as key node, value node
+// pairs), how many items or members it has, and in num its room in kids once changed (0
+// from parse: just its children; edit.v). A raw float is the decimal parse read:
+// num * 10^i32(off), negative when n is 1.
 struct Node {
 mut:
 	kind Kind
@@ -51,15 +51,14 @@ mut:
 	strs  []u8
 }
 
-// Value is one value of a Doc, valid until the Doc parses again (and, for strings read
-// without escapes, while the source bytes are).
+// Value is one value of a Doc, valid until the Doc parses again.
 pub struct Value {
 	doc &Doc = unsafe { nil }
 	i   u32
 }
 
 // parse reads src, a whole JSON text (RFC 8259, strictly), and returns its root value;
-// none when src is not JSON. Strings without escapes stay views into src.
+// none when src is not JSON. The document holds its own copy of every key and string.
 pub fn (mut d Doc) parse(src []u8) ?Value {
 	d.src = src
 	d.pos = 0
@@ -69,6 +68,10 @@ pub fn (mut d Doc) parse(src []u8) ?Value {
 		d.kids.len = 0
 		d.tmp.len = 0
 		d.strs.len = 0
+	}
+	// Decoded text is never longer than its source, so string_node writes without checking.
+	if d.strs.cap < src.len {
+		d.strs.grow_cap(src.len - d.strs.cap) // cold: to the largest body
 	}
 	d.skip_ws()
 	root := d.value(0)
@@ -277,62 +280,21 @@ fn (mut d Doc) close(kind Kind, mark int, n u32) u32 {
 	})
 }
 
-// string_node reads the string at pos (on its opening quote). One without escapes is a
-// view into src; one with them is decoded into strs.
+// string_node reads the string at pos (on its opening quote) into strs, decoded.
 @[direct_array_access]
 fn (mut d Doc) string_node() u32 {
-	start := d.pos + 1
-	mut i := start
-	for i < d.src.len {
-		i = d.plain_end(i)
-		if i >= d.src.len {
-			break
-		}
-		c := d.src[i]
-		if c == `"` {
-			d.pos = i + 1
-			return d.add(Node{
-				kind: .string
-				raw:  true
-				n:    u32(i - start)
-				off:  u32(start)
-			})
-		}
-		if c == `\\` {
-			break
-		}
-		if c < 0x20 {
-			d.bad = true
-			return 0
-		}
-		i++
-	}
-	if i >= d.src.len {
-		d.bad = true
-		return 0
-	}
-	// Decoded text is never longer than its source, so room for the rest of src is room
-	// for the whole string: the loop below writes without checking.
+	mut i := d.pos + 1
 	off := d.strs.len
-	need := off + d.src.len - start
-	if d.strs.cap < need {
-		d.strs.grow_cap(need - d.strs.cap) // cold: to the largest body's strings
-	}
 	p := &u8(d.strs.data)
 	mut o := off
-	mut run := start // the unescaped bytes from run to i go out in one copy
-	for i < d.src.len {
-		i = d.plain_end(i)
+	for {
+		n := d.copy_plain(i, unsafe { p + o })
+		i += n
+		o += n
 		if i >= d.src.len {
 			break
 		}
 		c := d.src[i]
-		if c != `"` && c != `\\` && c >= 0x20 {
-			i++
-			continue
-		}
-		unsafe { vmemcpy(p + o, &u8(d.src.data) + run, i - run) }
-		o += i - run
 		if c == `"` {
 			d.pos = i + 1
 			unsafe {
@@ -349,7 +311,6 @@ fn (mut d Doc) string_node() u32 {
 		}
 		e := d.src[i + 1]
 		i += 2
-		run = i
 		mut b := u8(0)
 		match e {
 			`"`, `\\`, `/` {
@@ -391,7 +352,6 @@ fn (mut d Doc) string_node() u32 {
 					cp = 0x10000 + (cp - 0xd800) * 1024 + (lo - 0xdc00)
 				}
 				o += utf8_to(p, o, cp)
-				run = i
 				continue
 			}
 			else {
@@ -408,28 +368,41 @@ fn (mut d Doc) string_node() u32 {
 	return 0
 }
 
-// plain_end returns where the first quote, backslash or control byte is at or after
-// from, or the last eight bytes' start: 16 bytes a turn with SSE2, eight with special8.
-// It reads past the string into what follows, never past src.
+// copy_plain copies src from from on to to, up to the first quote, backslash or control
+// byte (or the end), and returns how many bytes that is: 16 bytes a turn with SSE2, eight
+// with special8. What it writes past the copied bytes stays inside to's room, as it reads
+// nothing past src and to is never further into strs than from is into src.
 @[direct_array_access; inline]
-fn (d &Doc) plain_end(from int) int {
-	mut i := from
-	n := d.src.len
+fn (d &Doc) copy_plain(from int, to &u8) int {
+	src := &u8(d.src.data)
+	left := d.src.len - from
+	mut i := 0
 	$if amd64 && !tinyc {
-		for i + 16 <= n {
-			m := C.viltrum_json_special16(unsafe { &u8(d.src.data) + i })
+		for i + 16 <= left {
+			m := C.viltrum_json_copy16(unsafe { to + i }, unsafe { src + from + i })
 			if m != 0 {
 				return i + bits.trailing_zeros_32(m)
 			}
 			i += 16
 		}
 	}
-	for i + 8 <= n {
-		m := special8(unsafe { &u8(d.src.data) + i })
+	for i + 8 <= left {
+		unsafe { C.memcpy(to + i, src + from + i, 8) }
+		m := special8(unsafe { src + from + i })
 		if m != 0 {
 			return i + int(bits.trailing_zeros_64(m) >> 3)
 		}
 		i += 8
+	}
+	for i < left {
+		c := d.src[from + i]
+		if c == `"` || c == `\\` || c < 0x20 {
+			break
+		}
+		unsafe {
+			to[i] = c
+		}
+		i++
 	}
 	return i
 }
@@ -437,7 +410,7 @@ fn (d &Doc) plain_end(from int) int {
 // special8 flags (bit 7 of each byte) which of the eight bytes at p are a quote, a
 // backslash or below 0x20: the has-less and has-zero word tests. Bytes above a flagged
 // one may be flagged wrongly, never the lowest, so the lowest set bit finds the first
-// special byte. string_node skips plain text eight bytes a turn with it.
+// special byte. copy_plain copies plain text eight bytes a turn with it.
 @[inline]
 fn special8(p &u8) u64 {
 	mut w := u64(0)
@@ -754,8 +727,7 @@ pub fn (v Value) as_string() string {
 	if n.kind != .string {
 		return ''
 	}
-	base := if n.raw { &u8(v.doc.src.data) } else { &u8(v.doc.strs.data) }
-	return unsafe { tos(base + n.off, int(n.n)) }
+	return unsafe { tos(&u8(v.doc.strs.data) + n.off, int(n.n)) }
 }
 
 // as_int is an int's value, a float's truncated, 0 for anything else.
@@ -806,8 +778,7 @@ pub fn (v Value) as_bool() bool {
 }
 
 // swap exchanges items i and j of an array; false, changing nothing, when v is not an
-// array or i or j is not below its len. It returns a value so that callers can write it
-// `_ = v.swap(i, j)`, which V -prod does not pin v around (see jsonenc.encode_into).
+// array or i or j is not below its len.
 pub fn (v Value) swap(i int, j int) bool {
 	n := v.node()
 	if n.kind != .array || i < 0 || j < 0 || i >= int(n.n) || j >= int(n.n) {

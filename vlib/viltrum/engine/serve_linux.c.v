@@ -341,7 +341,7 @@ fn bound_addr(addr string, fd int) string {
 }
 
 // sock_port is the port fd is bound to. Not net.addr_from_socket_handle: it returns an
-// Addr on V 0.5.2 and a !Addr on V master, so no call compiles on both.
+// Addr on V 0.5.3 and a !Addr on V master, so no call compiles on both.
 fn sock_port(fd int) !u16 {
 	mut a := net.Addr{}
 	mut n := u32(sizeof(net.Addr))

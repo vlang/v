@@ -8,8 +8,8 @@
 // The methods are Intel's published ones: AES key expansion with AESKEYGENASSIST and
 // GHASH by carry-less multiplication over byte-reflected blocks (Gueron and Kounavis,
 // "Intel Carry-Less Multiplication Instruction and its Usage for Computing the GCM
-// Mode", 2010), with products summed unreduced before one shift and reduction.
-// engine/aesgcm_test.v checks it against FIPS-197 and the GCM spec's test vectors
+// Mode", 2010), with products summed unreduced before one reduction.
+// engine/aesgcm_linux_test.v checks it against FIPS-197 and the GCM spec's test vectors
 // and against mbedtls on random inputs.
 //
 // Built only by gcc or clang for x86-64, the instructions enabled for these functions
@@ -33,7 +33,7 @@ typedef struct viltrum_gcm viltrum_gcm;
 
 struct viltrum_gcm {
 	__m128i rk[15]; // round keys
-	__m128i hp[8];  // H^1..H^8, byte-reflected
+	__m128i hp[8];  // H^1..H^8, byte-reflected and times x (viltrum_gf_reduce)
 	__m128i hk[8];  // their two 64-bit halves XORed, in the low half (Karatsuba)
 	int nr;         // rounds: 10 or 14
 };
@@ -158,34 +158,18 @@ VILTRUM_GCM_TARGET static inline void viltrum_kar_fold(__m128i *lo, __m128i mid,
 	*hi = _mm_xor_si128(*hi, _mm_srli_si128(mid, 8));
 }
 
-// viltrum_gf_reduce turns a 256-bit product of byte-reflected operands into their
-// GF(2^128) product: a one-bit left shift for the reflection, then reduction modulo
-// x^128 + x^7 + x^2 + x + 1.
+// viltrum_gf_reduce reduces a 256-bit product modulo x^128 + x^7 + x^2 + x + 1. The
+// product of two byte-reflected operands is one bit short of its place; H's powers carry
+// that bit (hp), so it is not shifted here and each half folds with one multiply (Gueron,
+// "AES-GCM-SIV: Specification and Analysis", section 5: Montgomery reduction).
 VILTRUM_GCM_TARGET static inline __m128i viltrum_gf_reduce(__m128i lo, __m128i hi) {
-	__m128i t7 = _mm_srli_epi32(lo, 31);
-	__m128i t8 = _mm_srli_epi32(hi, 31);
-	lo = _mm_slli_epi32(lo, 1);
-	hi = _mm_slli_epi32(hi, 1);
-	__m128i t9 = _mm_srli_si128(t7, 12);
-	t8 = _mm_slli_si128(t8, 4);
-	t7 = _mm_slli_si128(t7, 4);
-	lo = _mm_or_si128(lo, t7);
-	hi = _mm_or_si128(_mm_or_si128(hi, t8), t9);
-	t7 = _mm_slli_epi32(lo, 31);
-	t8 = _mm_slli_epi32(lo, 30);
-	t9 = _mm_slli_epi32(lo, 25);
-	t7 = _mm_xor_si128(_mm_xor_si128(t7, t8), t9);
-	t8 = _mm_srli_si128(t7, 4);
-	t7 = _mm_slli_si128(t7, 12);
-	lo = _mm_xor_si128(lo, t7);
-	__m128i t2 = _mm_srli_epi32(lo, 1);
-	__m128i t4 = _mm_srli_epi32(lo, 2);
-	__m128i t5 = _mm_srli_epi32(lo, 7);
-	t2 = _mm_xor_si128(_mm_xor_si128(_mm_xor_si128(t2, t4), t5), t8);
-	lo = _mm_xor_si128(lo, t2);
+	const __m128i poly = _mm_set_epi64x((long long)0xc200000000000000ULL, 1);
+	lo = _mm_xor_si128(_mm_shuffle_epi32(lo, 0x4e), _mm_clmulepi64_si128(lo, poly, 0x10));
+	lo = _mm_xor_si128(_mm_shuffle_epi32(lo, 0x4e), _mm_clmulepi64_si128(lo, poly, 0x10));
 	return _mm_xor_si128(hi, lo);
 }
 
+// viltrum_gf_mul multiplies a by b, one of H's powers as hp holds them.
 VILTRUM_GCM_TARGET static inline __m128i viltrum_gf_mul(__m128i a, __m128i b) {
 	__m128i lo = _mm_setzero_si128();
 	__m128i hi = _mm_setzero_si128();
@@ -200,6 +184,10 @@ VILTRUM_GCM_TARGET static int viltrum_gcm_init(viltrum_gcm *g, const uint8_t *ke
 	}
 	viltrum_aes_expand(g, key, key_len);
 	__m128i h = viltrum_bswap128(viltrum_aes_block(g, _mm_setzero_si128()));
+	// H times x: one bit left, and the bit that falls out folded back in
+	__m128i out = _mm_shuffle_epi32(_mm_srai_epi32(h, 31), 0xff);
+	h = _mm_or_si128(_mm_slli_epi64(h, 1), _mm_slli_si128(_mm_srli_epi64(h, 63), 8));
+	h = _mm_xor_si128(h, _mm_and_si128(out, _mm_set_epi64x((long long)0xc200000000000000ULL, 1)));
 	g->hp[0] = h;
 	for (int i = 1; i < 8; i++) {
 		g->hp[i] = viltrum_gf_mul(g->hp[i - 1], h);
@@ -210,27 +198,23 @@ VILTRUM_GCM_TARGET static int viltrum_gcm_init(viltrum_gcm *g, const uint8_t *ke
 	return 0;
 }
 
-// viltrum_ghash_blocks folds n whole blocks at p into y (byte-reflected).
+// viltrum_ghash_blocks folds n whole blocks at p into y (byte-reflected), up to eight for
+// each reduction.
 VILTRUM_GCM_TARGET static inline __m128i viltrum_ghash_blocks(const viltrum_gcm *g, __m128i y, const uint8_t *p, size_t n) {
-	while (n >= 8) {
+	while (n > 0) {
+		size_t m = n < 8 ? n : 8;
 		__m128i lo = _mm_setzero_si128();
 		__m128i mid = _mm_setzero_si128();
 		__m128i hi = _mm_setzero_si128();
-		__m128i x0 = _mm_xor_si128(y, viltrum_bswap128(_mm_loadu_si128((const __m128i *)p)));
-		viltrum_clmul_kar(x0, g->hp[7], g->hk[7], &lo, &mid, &hi);
-		for (int k = 1; k < 8; k++) {
-			__m128i x = viltrum_bswap128(_mm_loadu_si128((const __m128i *)(p + 16 * k)));
-			viltrum_clmul_kar(x, g->hp[7 - k], g->hk[7 - k], &lo, &mid, &hi);
+		for (size_t k = 0; k < m; k++) {
+			__m128i x = _mm_xor_si128(y, viltrum_bswap128(_mm_loadu_si128((const __m128i *)(p + 16 * k))));
+			viltrum_clmul_kar(x, g->hp[m - 1 - k], g->hk[m - 1 - k], &lo, &mid, &hi);
+			y = _mm_setzero_si128();
 		}
 		viltrum_kar_fold(&lo, mid, &hi);
 		y = viltrum_gf_reduce(lo, hi);
-		p += 128;
-		n -= 8;
-	}
-	while (n > 0) {
-		y = viltrum_gf_mul(_mm_xor_si128(y, viltrum_bswap128(_mm_loadu_si128((const __m128i *)p))), g->hp[0]);
-		p += 16;
-		n--;
+		p += 16 * m;
+		n -= m;
 	}
 	return y;
 }
@@ -247,51 +231,66 @@ VILTRUM_GCM_TARGET static inline __m128i viltrum_ghash(const viltrum_gcm *g, __m
 	return y;
 }
 
+// The eight counter blocks from c on, whose last word is the counter as a number; CTR8
+// also XORs the first round key in. A round of all eight, and the last one with the text.
+#define VILTRUM_CTR_START(iv, ctr) _mm_insert_epi32(_mm_loadu_si128((const __m128i *)(iv)), (int)(ctr), 3)
+#define VILTRUM_CTR1(k) b##k = _mm_xor_si128(_mm_shuffle_epi8(_mm_add_epi32(c, _mm_set_epi32(k, 0, 0, 0)), swap), g->rk[0])
+#define VILTRUM_CTR8() \
+	VILTRUM_CTR1(0); VILTRUM_CTR1(1); VILTRUM_CTR1(2); VILTRUM_CTR1(3); \
+	VILTRUM_CTR1(4); VILTRUM_CTR1(5); VILTRUM_CTR1(6); VILTRUM_CTR1(7); \
+	c = _mm_add_epi32(c, _mm_set_epi32(8, 0, 0, 0))
+#define VILTRUM_ROUND8(key) do { \
+	const __m128i rk_ = (key); \
+	b0 = _mm_aesenc_si128(b0, rk_); b1 = _mm_aesenc_si128(b1, rk_); \
+	b2 = _mm_aesenc_si128(b2, rk_); b3 = _mm_aesenc_si128(b3, rk_); \
+	b4 = _mm_aesenc_si128(b4, rk_); b5 = _mm_aesenc_si128(b5, rk_); \
+	b6 = _mm_aesenc_si128(b6, rk_); b7 = _mm_aesenc_si128(b7, rk_); } while (0)
+// aesenclast XORs its key last, so the text goes in with the key. That key is loaded here:
+// held across the rounds it takes a register too many, and a compiler may leave a copy of
+// it on the stack.
+#define VILTRUM_LAST1(k, in, out) _mm_storeu_si128((__m128i *)((out) + 16 * k), \
+	_mm_aesenclast_si128(b##k, _mm_xor_si128(last, _mm_loadu_si128((const __m128i *)((in) + 16 * k)))))
+#define VILTRUM_LAST8(in, out) do { \
+	const __m128i last = g->rk[nr]; \
+	VILTRUM_LAST1(0, in, out); VILTRUM_LAST1(1, in, out); VILTRUM_LAST1(2, in, out); VILTRUM_LAST1(3, in, out); \
+	VILTRUM_LAST1(4, in, out); VILTRUM_LAST1(5, in, out); VILTRUM_LAST1(6, in, out); VILTRUM_LAST1(7, in, out); } while (0)
+#define VILTRUM_CTR_SWAP _mm_set_epi8(12, 13, 14, 15, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+
+// viltrum_gcm_clear zeroes a buffer that held text, so that none stays on the stack; the
+// empty asm keeps the compiler from dropping the writes.
+static inline void viltrum_gcm_clear(uint8_t end[128]) {
+	memset(end, 0, 128);
+	__asm__ volatile("" : : "r"(end) : "memory");
+}
+
 // viltrum_gcm_ctr_from XORs n bytes of in with the keystream from counter block ctr on,
-// eight blocks at a time. in and out may be the same buffer.
+// eight blocks at a time: the end of the text goes through a buffer of that size, since
+// eight blocks cost little more than one. in and out may be the same buffer.
 VILTRUM_GCM_TARGET static void viltrum_gcm_ctr_from(const viltrum_gcm *g, const uint8_t iv[12], uint32_t ctr, const uint8_t *in, uint8_t *out, size_t n) {
 	uint8_t cb[16];
 	memcpy(cb, iv, 12);
 	memset(cb + 12, 0, 4);
-	const __m128i base = _mm_loadu_si128((const __m128i *)cb);
+	const __m128i swap = VILTRUM_CTR_SWAP;
 	const int nr = g->nr;
-	while (n >= 128) {
-		__m128i b[8];
-		for (int k = 0; k < 8; k++) {
-			b[k] = _mm_xor_si128(_mm_insert_epi32(base, (int)__builtin_bswap32(ctr + (uint32_t)k), 3), g->rk[0]);
-		}
+	__m128i c = VILTRUM_CTR_START(cb, ctr);
+	__m128i b0, b1, b2, b3, b4, b5, b6, b7;
+	for (; n >= 128; n -= 128, in += 128, out += 128) {
+		VILTRUM_CTR8();
 		for (int r = 1; r < nr; r++) {
-			const __m128i key = g->rk[r];
-			for (int k = 0; k < 8; k++) {
-				b[k] = _mm_aesenc_si128(b[k], key);
-			}
+			VILTRUM_ROUND8(g->rk[r]);
 		}
-		for (int k = 0; k < 8; k++) {
-			b[k] = _mm_aesenclast_si128(b[k], g->rk[nr]);
-			__m128i x = _mm_loadu_si128((const __m128i *)(in + 16 * k));
-			_mm_storeu_si128((__m128i *)(out + 16 * k), _mm_xor_si128(x, b[k]));
-		}
-		ctr += 8;
-		in += 128;
-		out += 128;
-		n -= 128;
+		VILTRUM_LAST8(in, out);
 	}
-	while (n > 0) {
-		__m128i ks = viltrum_aes_block(g, _mm_insert_epi32(base, (int)__builtin_bswap32(ctr), 3));
-		ctr++;
-		if (n >= 16) {
-			_mm_storeu_si128((__m128i *)out, _mm_xor_si128(_mm_loadu_si128((const __m128i *)in), ks));
-			in += 16;
-			out += 16;
-			n -= 16;
-		} else {
-			uint8_t k[16];
-			_mm_storeu_si128((__m128i *)k, ks);
-			for (size_t i = 0; i < n; i++) {
-				out[i] = in[i] ^ k[i];
-			}
-			n = 0;
+	if (n > 0) {
+		uint8_t end[128] = {0};
+		memcpy(end, in, n);
+		VILTRUM_CTR8();
+		for (int r = 1; r < nr; r++) {
+			VILTRUM_ROUND8(g->rk[r]);
 		}
+		VILTRUM_LAST8(end, end);
+		memcpy(out, end, n);
+		viltrum_gcm_clear(end);
 	}
 }
 
@@ -309,43 +308,37 @@ VILTRUM_GCM_TARGET static size_t viltrum_gcm_enc_ghash(const viltrum_gcm *g, con
 	uint8_t cb[16];
 	memcpy(cb, iv, 12);
 	memset(cb + 12, 0, 4);
-	const __m128i base = _mm_loadu_si128((const __m128i *)cb);
+	const __m128i swap = VILTRUM_CTR_SWAP;
 	const int nr = g->nr;
+	__m128i c = VILTRUM_CTR_START(cb, ctr + 8);
+	__m128i b0, b1, b2, b3, b4, b5, b6, b7;
 	__m128i acc = *y;
 	for (size_t j = 1; j < chunks; j++) {
 		const uint8_t *prev = out + 128 * (j - 1);
-		const uint8_t *src = in + 128 * j;
-		uint8_t *dst = out + 128 * j;
-		uint32_t c = ctr + 8 * (uint32_t)j;
-		__m128i x[8];
-		x[0] = _mm_xor_si128(acc, viltrum_bswap128(_mm_loadu_si128((const __m128i *)prev)));
-		for (int k = 1; k < 8; k++) {
-			x[k] = viltrum_bswap128(_mm_loadu_si128((const __m128i *)(prev + 16 * k)));
-		}
-		__m128i b[8];
-		for (int k = 0; k < 8; k++) {
-			b[k] = _mm_xor_si128(_mm_insert_epi32(base, (int)__builtin_bswap32(c + (uint32_t)k), 3), g->rk[0]);
-		}
 		__m128i lo = _mm_setzero_si128();
 		__m128i mid = _mm_setzero_si128();
 		__m128i hi = _mm_setzero_si128();
+		VILTRUM_CTR8();
 		// nr - 1 >= 9 middle rounds: one block's multiply after each of the first eight
-		for (int r = 1; r < nr; r++) {
-			const __m128i key = g->rk[r];
-			for (int k = 0; k < 8; k++) {
-				b[k] = _mm_aesenc_si128(b[k], key);
-			}
-			if (r <= 8) {
-				viltrum_clmul_kar(x[r - 1], g->hp[8 - r], g->hk[8 - r], &lo, &mid, &hi);
-			}
+#define VILTRUM_BOTH(r, y0) \
+		VILTRUM_ROUND8(g->rk[r]); \
+		viltrum_clmul_kar(_mm_xor_si128(y0, viltrum_bswap128(_mm_loadu_si128((const __m128i *)(prev + 16 * (r - 1))))), \
+			g->hp[8 - r], g->hk[8 - r], &lo, &mid, &hi)
+		VILTRUM_BOTH(1, acc);
+		VILTRUM_BOTH(2, _mm_setzero_si128());
+		VILTRUM_BOTH(3, _mm_setzero_si128());
+		VILTRUM_BOTH(4, _mm_setzero_si128());
+		VILTRUM_BOTH(5, _mm_setzero_si128());
+		VILTRUM_BOTH(6, _mm_setzero_si128());
+		VILTRUM_BOTH(7, _mm_setzero_si128());
+		VILTRUM_BOTH(8, _mm_setzero_si128());
+#undef VILTRUM_BOTH
+		for (int r = 9; r < nr; r++) {
+			VILTRUM_ROUND8(g->rk[r]);
 		}
 		viltrum_kar_fold(&lo, mid, &hi);
 		acc = viltrum_gf_reduce(lo, hi);
-		for (int k = 0; k < 8; k++) {
-			b[k] = _mm_aesenclast_si128(b[k], g->rk[nr]);
-			__m128i v = _mm_loadu_si128((const __m128i *)(src + 16 * k));
-			_mm_storeu_si128((__m128i *)(dst + 16 * k), _mm_xor_si128(v, b[k]));
-		}
+		VILTRUM_LAST8(in + 128 * j, out + 128 * j);
 	}
 	*y = viltrum_ghash_blocks(g, acc, out + 128 * (chunks - 1), 8);
 	return chunks * 128;
@@ -386,20 +379,17 @@ VILTRUM_GCM_TARGET static void viltrum_gcm_seal(const viltrum_gcm *g, const uint
 // (a TLS 1.3 record's content and type), written to out (n + 1 bytes, not overlapping
 // in), without first copying in next to typ.
 VILTRUM_GCM_TARGET static void viltrum_gcm_seal_record(const viltrum_gcm *g, const uint8_t iv[12], const uint8_t *aad, size_t aad_len, const uint8_t *in, size_t n, uint8_t typ, uint8_t *out, uint8_t tag[16]) {
-	size_t full = n & ~(size_t)15;
 	__m128i y = viltrum_ghash(g, _mm_setzero_si128(), aad, aad_len);
-	size_t done = viltrum_gcm_enc_ghash(g, iv, 2, in, out, full, &y);
-	if (done < full) {
-		viltrum_gcm_ctr_from(g, iv, 2 + (uint32_t)(done / 16), in + done, out + done, full - done);
-	}
-	uint8_t last[16];
-	size_t rest = n - full;
+	size_t done = viltrum_gcm_enc_ghash(g, iv, 2, in, out, n, &y);
+	uint8_t end[128] = {0};
+	size_t rest = n - done; // below 128, so typ fits
 	if (rest > 0) {
-		memcpy(last, in + full, rest);
+		memcpy(end, in + done, rest);
 	}
-	last[rest] = typ;
-	viltrum_gcm_ctr_from(g, iv, 2 + (uint32_t)(full / 16), last, out + full, rest + 1);
-	y = viltrum_ghash(g, y, out + done, n + 1 - done);
+	end[rest] = typ;
+	viltrum_gcm_ctr_from(g, iv, 2 + (uint32_t)(done / 16), end, out + done, rest + 1);
+	viltrum_gcm_clear(end);
+	y = viltrum_ghash(g, y, out + done, rest + 1);
 	viltrum_gcm_tag(g, iv, y, aad_len, n + 1, tag);
 }
 

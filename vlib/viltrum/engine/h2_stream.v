@@ -107,7 +107,7 @@ fn (mut w Worker) h2_st_take(mut c Conn, i int) int {
 		w.h2_st_end(mut c, i)
 		if !slot.sending {
 			// nothing held: the body ends now, else with the last DATA h2_pump sends
-			h2_data_frames(mut c.wbuf, slot.id, unsafe { nil }, 0, true)
+			h2_data_frames(mut c.io.wbuf, slot.id, unsafe { nil }, 0, true)
 			h.release(i)
 		}
 	} else if slot.out.len - slot.out_off > 4 * w.opts.max_pending {

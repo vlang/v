@@ -204,12 +204,12 @@ fn (mut w Worker) h2_open(mut c Conn) {
 	h.sent_seen = 0
 	c.h2 = h
 	c.h2_ok = false
-	http2.write_frame_header(mut c.wbuf, 18, http2.frame_settings, 0, 0)
-	h2_setting(mut c.wbuf, http2.settings_max_concurrent_streams, h2_max_streams)
-	h2_setting(mut c.wbuf, http2.settings_initial_window_size, u32(h.stream_win))
-	h2_setting(mut c.wbuf, http2.settings_max_header_list_size, u32(w.opts.limits.max_header_bytes))
+	http2.write_frame_header(mut c.io.wbuf, 18, http2.frame_settings, 0, 0)
+	h2_setting(mut c.io.wbuf, http2.settings_max_concurrent_streams, h2_max_streams)
+	h2_setting(mut c.io.wbuf, http2.settings_initial_window_size, u32(h.stream_win))
+	h2_setting(mut c.io.wbuf, http2.settings_max_header_list_size, u32(w.opts.limits.max_header_bytes))
 	if h.recv_max > http2.default_window {
-		h2_window_update(mut c.wbuf, 0, u32(h.recv_max - http2.default_window))
+		h2_window_update(mut c.io.wbuf, 0, u32(h.recv_max - http2.default_window))
 	}
 }
 
@@ -246,8 +246,8 @@ fn (mut w Worker) h2_reset(mut c Conn, id u32, code u32) {
 	}
 	h.resets[h.reset_pos] = id
 	h.reset_pos = (h.reset_pos + 1) % h.resets.len
-	http2.write_frame_header(mut c.wbuf, 4, http2.frame_rst_stream, 0, id)
-	http2.put_u32(mut c.wbuf, code)
+	http2.write_frame_header(mut c.io.wbuf, 4, http2.frame_rst_stream, 0, id)
+	http2.put_u32(mut c.io.wbuf, code)
 	w.h2_cancelled(mut c)
 }
 
@@ -280,18 +280,18 @@ fn (mut w Worker) h2_fail(mut c Conn, code u32) {
 	if c.close_after {
 		return
 	}
-	http2.write_frame_header(mut c.wbuf, 8, http2.frame_goaway, 0, 0)
-	http2.put_u32(mut c.wbuf, c.h2.last_id)
-	http2.put_u32(mut c.wbuf, code)
+	http2.write_frame_header(mut c.io.wbuf, 8, http2.frame_goaway, 0, 0)
+	http2.put_u32(mut c.io.wbuf, c.h2.last_id)
+	http2.put_u32(mut c.io.wbuf, code)
 	c.close_after = true
 	c.linger = true
 }
 
-// h2_process handles every whole frame buffered in c.rbuf and compacts what is left.
+// h2_process handles every whole frame buffered in c.io.rbuf and compacts what is left.
 fn (mut w Worker) h2_process(mut c Conn) {
 	mut h := c.h2
 	mut off := 0
-	if h.rest < 0 || (c.rbuf.len != h.rest && !h.read_ahead) {
+	if h.rest < 0 || (c.io.rbuf.len != h.rest && !h.read_ahead) {
 		w.ctx.stat_turn++ // requests came in since: no stat made before now is for them
 	}
 	h.read_ahead = false
@@ -299,7 +299,7 @@ fn (mut w Worker) h2_process(mut c Conn) {
 	if !h.preface {
 		// checked here as well as on a cleartext listener: after ALPN the connection is
 		// HTTP/2 before its first byte
-		state := h2_preface_state(c.rbuf)
+		state := h2_preface_state(c.io.rbuf)
 		if state == 0 {
 			c.reading = true
 			return
@@ -307,19 +307,19 @@ fn (mut w Worker) h2_process(mut c Conn) {
 		if state < 0 {
 			w.h2_fail(mut c, http2.err_protocol)
 			unsafe {
-				c.rbuf.len = 0
+				c.io.rbuf.len = 0
 			}
 			return
 		}
 		off = http2.preface.len
 		h.preface = true
 	}
-	for !c.close_after && c.wbuf.len < w.opts.max_pending && c.wbuf.len < h2_pump_max {
-		avail := c.rbuf.len - off
+	for !c.close_after && c.io.wbuf.len < w.opts.max_pending && c.io.wbuf.len < h2_pump_max {
+		avail := c.io.rbuf.len - off
 		if avail < http2.frame_header_len {
 			break
 		}
-		p := unsafe { &u8(c.rbuf.data) + off }
+		p := unsafe { &u8(c.io.rbuf.data) + off }
 		fh := http2.read_frame_header(p)
 		if fh.length > http2.default_frame_size {
 			// we never raise SETTINGS_MAX_FRAME_SIZE
@@ -329,7 +329,7 @@ fn (mut w Worker) h2_process(mut c Conn) {
 		if avail < http2.frame_header_len + fh.length {
 			break // the event loop grows rbuf to hold a whole frame
 		}
-		payload := http1.view(c.rbuf, off + http2.frame_header_len, fh.length)
+		payload := http1.view(c.io.rbuf, off + http2.frame_header_len, fh.length)
 		off += http2.frame_header_len + fh.length
 		if !h.settings && (fh.typ != http2.frame_settings || fh.flags & http2.flag_ack != 0) {
 			w.h2_fail(mut c, http2.err_protocol) // RFC 9113 3.4: SETTINGS comes first
@@ -368,20 +368,20 @@ fn (mut w Worker) h2_process(mut c Conn) {
 		}
 	}
 	if !c.close_after && h.owed > 0 && h.recv_win <= h.recv_max / 2 {
-		h2_window_update(mut c.wbuf, 0, u32(h.owed))
+		h2_window_update(mut c.io.wbuf, 0, u32(h.owed))
 		h.recv_win += h.owed
 		h.owed = 0
 	}
 	if c.close_after {
-		off = c.rbuf.len
+		off = c.io.rbuf.len
 	}
-	rest := c.rbuf.len - off
+	rest := c.io.rbuf.len - off
 	if off > 0 {
 		if rest > 0 {
-			unsafe { C.memmove(c.rbuf.data, &u8(c.rbuf.data) + off, rest) }
+			unsafe { C.memmove(c.io.rbuf.data, &u8(c.io.rbuf.data) + off, rest) }
 		}
 		unsafe {
-			c.rbuf.len = rest
+			c.io.rbuf.len = rest
 		}
 	}
 	h.rest = rest
@@ -510,7 +510,7 @@ fn (mut w Worker) h2_credit(mut c Conn, i int) {
 		h.withheld = true
 		return
 	}
-	h2_window_update(mut c.wbuf, s.id, u32(credit))
+	h2_window_update(mut c.io.wbuf, s.id, u32(credit))
 	s.recv_win += credit
 }
 
@@ -1295,7 +1295,7 @@ fn (mut w Worker) h2_respond(mut c Conn, id u32, file_fd int, file_off i64, file
 	}
 	// trailers (set by h2_finish in w.h2tr) end the stream instead of the body
 	tr := !open && w.h2tr.len > 0
-	h2_headers_frames(mut c.wbuf, id, w.h2blk, body_len == 0 && !has_file && !open && !tr)
+	h2_headers_frames(mut c.io.wbuf, id, w.h2blk, body_len == 0 && !has_file && !open && !tr)
 	if body_len == 0 && !has_file {
 		if tr {
 			w.h2_trailers(mut c, id, w.h2tr)
@@ -1304,7 +1304,7 @@ fn (mut w Worker) h2_respond(mut c Conn, id u32, file_fd int, file_off i64, file
 	}
 	k := h.sendable(body_len, send_win)
 	done := k == body_len && !has_file
-	h2_data_frames(mut c.wbuf, id, bp, k, done && !tr)
+	h2_data_frames(mut c.io.wbuf, id, bp, k, done && !tr)
 	h.send_win -= k
 	if done {
 		if tr {
@@ -1360,7 +1360,7 @@ fn (mut w Worker) h2_trailers(mut c Conn, id u32, lines []u8) {
 		p += 2
 		h.enc.field(mut w.h2blk, name, value, .without)
 	}
-	h2_headers_frames(mut c.wbuf, id, w.h2blk, true)
+	h2_headers_frames(mut c.io.wbuf, id, w.h2blk, true)
 }
 
 // h2_index is how a response field enters the compression tables. Values that
@@ -1487,30 +1487,30 @@ fn h2_data_frames(mut out []u8, id u32, p &u8, n int, end bool) {
 
 // h2_pump sends what flow control held back, as far as the windows and h2_pump_max
 // allow, a frame per stream in turn so one large answer does not hold up the rest;
-// true when it added to c.wbuf.
+// true when it added to c.io.wbuf.
 fn (mut w Worker) h2_pump(mut c Conn) bool {
 	mut h := c.h2
 	if h.sending == 0 || c.close_after {
 		return false
 	}
-	start := c.wbuf.len
+	start := c.io.wbuf.len
 	n := h.streams.len
 	h.pump_next = (h.pump_next + 1) % n
 	mut moved := true
-	for moved && h.sending > 0 && h.send_win > 0 && c.wbuf.len < h2_pump_max {
+	for moved && h.sending > 0 && h.send_win > 0 && c.io.wbuf.len < h2_pump_max {
 		moved = false
 		for j in 0 .. n {
 			i := (h.pump_next + j) % n
 			if h.streams[i].sending && w.h2_pump_frame(mut c, i) {
 				moved = true
 			}
-			if h.send_win <= 0 || c.wbuf.len >= h2_pump_max {
+			if h.send_win <= 0 || c.io.wbuf.len >= h2_pump_max {
 				h.pump_next = (i + 1) % n
 				break
 			}
 		}
 	}
-	return c.wbuf.len > start
+	return c.io.wbuf.len > start
 }
 
 // h2_pump_frame sends one DATA frame of what stream i holds back, if its window
@@ -1529,7 +1529,7 @@ fn (mut w Worker) h2_pump_frame(mut c Conn, i int) bool {
 		}
 		// a stream still being written keeps its slot once what it wrote is out
 		end := k == n && s.file_left == 0 && isnil(s.st)
-		h2_data_frames(mut c.wbuf, s.id, unsafe { &u8(s.out.data) + s.out_off }, k, end
+		h2_data_frames(mut c.io.wbuf, s.id, unsafe { &u8(s.out.data) + s.out_off }, k, end
 			&& s.trailer.len == 0)
 		s.out_off += k
 		s.send_win -= k
@@ -1561,16 +1561,16 @@ fn (mut w Worker) h2_pump_frame(mut c Conn, i int) bool {
 	if k == 0 {
 		return false
 	}
-	if c.wbuf.cap - c.wbuf.len < http2.frame_header_len + k {
-		c.wbuf.grow_cap(http2.frame_header_len + k) // cold: the first file on this connection
+	if c.io.wbuf.cap - c.io.wbuf.len < http2.frame_header_len + k {
+		c.io.wbuf.grow_cap(http2.frame_header_len + k) // cold: the first file on this connection
 	}
 	end := i64(k) == s.file_left
-	http2.write_frame_header(mut c.wbuf, k, http2.frame_data, if end {
+	http2.write_frame_header(mut c.io.wbuf, k, http2.frame_data, if end {
 		http2.flag_end_stream
 	} else {
 		u8(0)
 	}, s.id)
-	at := unsafe { &u8(c.wbuf.data) + c.wbuf.len }
+	at := unsafe { &u8(c.io.wbuf.data) + c.io.wbuf.len }
 	mut got := i64(k)
 	if isnil(s.file_mem) {
 		got = http1.read_at(s.file_fd, at, k, s.file_off)
@@ -1580,13 +1580,13 @@ fn (mut w Worker) h2_pump_frame(mut c Conn, i int) bool {
 	if got != k {
 		// the file shrank: the promised length cannot be kept
 		unsafe {
-			c.wbuf.len -= http2.frame_header_len
+			c.io.wbuf.len -= http2.frame_header_len
 		}
 		w.h2_reset(mut c, s.id, http2.err_internal)
 		return true
 	}
 	unsafe {
-		c.wbuf.len += k
+		c.io.wbuf.len += k
 	}
 	s.file_off += k
 	s.file_left -= k
@@ -1661,7 +1661,7 @@ fn (mut w Worker) h2_on_settings(mut c Conn, fh http2.FrameHeader, payload []u8)
 		// MAX_CONCURRENT_STREAMS limits pushes, which we never make; the rest are
 		// advisory or unknown
 	}
-	http2.write_frame_header(mut c.wbuf, 0, http2.frame_settings, http2.flag_ack, 0)
+	http2.write_frame_header(mut c.io.wbuf, 0, http2.frame_settings, http2.flag_ack, 0)
 	w.h2_pump(mut c)
 }
 
@@ -1678,8 +1678,8 @@ fn (mut w Worker) h2_on_ping(mut c Conn, fh http2.FrameHeader, payload []u8) {
 	if fh.flags & http2.flag_ack != 0 {
 		return
 	}
-	http2.write_frame_header(mut c.wbuf, 8, http2.frame_ping, http2.flag_ack, 0)
-	unsafe { c.wbuf.push_many(payload.data, 8) }
+	http2.write_frame_header(mut c.io.wbuf, 8, http2.frame_ping, http2.flag_ack, 0)
+	unsafe { c.io.wbuf.push_many(payload.data, 8) }
 }
 
 fn (mut w Worker) h2_on_window_update(mut c Conn, fh http2.FrameHeader, payload []u8) {

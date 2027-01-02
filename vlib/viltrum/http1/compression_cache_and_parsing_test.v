@@ -811,6 +811,8 @@ const malformed_parts = [
 	MultipartCase{'unterminated part', 'multipart/form-data; boundary=b', '--b\r\nContent-Disposition: form-data; name="a"\r\n\r\nvalue'},
 	MultipartCase{'unended headers', 'multipart/form-data; boundary=b', '--b\r\nContent-Disposition: form-data; name="a"'},
 	MultipartCase{'junk after delim', 'multipart/form-data; boundary=b', '--bjunk\r\n\r\nx\r\n--b--'},
+	MultipartCase{'boundary with @', 'multipart/form-data; boundary=a@b', '--a@b\r\nContent-Disposition: form-data; name="a"\r\n\r\nx\r\n--a@b--'},
+	MultipartCase{'ends in a space', 'multipart/form-data; boundary="b "', '--b \r\nContent-Disposition: form-data; name="a"\r\n\r\nx\r\n--b --'},
 ]!
 
 fn test_malformed_multipart_stops() {

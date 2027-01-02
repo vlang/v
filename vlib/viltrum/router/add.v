@@ -60,8 +60,32 @@ pub fn (mut r Router) add(method http1.Method, pattern string, chain []http1.Han
 		static:      names.len == 0
 	}
 	if names.len == 0 {
-		r.statics[int(method)]['/' + segs.map(it.text).join('/')] = idx + 1
+		if (r.nstatics + 1) * 2 > r.statics.len {
+			old := r.statics
+			r.statics = []Static{len: old.len * 2}
+			for e in old {
+				if e.idx > 0 {
+					r.put_static(e)
+				}
+			}
+		}
+		r.put_static(Static{
+			path:   '/' + segs.map(it.text).join('/')
+			method: method
+			idx:    idx + 1
+		})
+		r.nstatics++
 	}
+}
+
+// put_static puts e in the first free slot from its hash on; add keeps half of them free.
+fn (mut r Router) put_static(e Static) {
+	mask := r.statics.len - 1
+	mut i := int(hash_clean(e.path, e.path.len)) & mask
+	for r.statics[i].idx > 0 {
+		i = (i + 1) & mask
+	}
+	r.statics[i] = e
 }
 
 // same_shape is true when a and b match the same paths: equal literals, params and

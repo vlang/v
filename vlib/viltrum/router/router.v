@@ -3,7 +3,7 @@ module router
 import viltrum.http1
 
 // Router matches method + path to a handler chain without allocating. Routes
-// without params are found with one hash lookup on the request path; routes with
+// without params are found with one lookup in statics, on the request path; routes with
 // :params or a trailing *wildcard walk the path bytes.
 
 pub const not_found = -1
@@ -23,9 +23,9 @@ struct Seg {
 
 pub struct Route {
 pub:
+	chain       []http1.Handler // first: the one field a request without params needs
 	method      http1.Method
 	pattern     string
-	chain       []http1.Handler
 	param_names []string
 mut:
 	segs   []Seg
@@ -40,12 +40,24 @@ pub mut:
 
 @[heap]
 pub struct Router {
+mut:
+	// the routes without params, open addressing (put_static). Not a map per method: V's
+	// runs hashing and key code for any type, over twice the cache lines of this lookup,
+	// which a worker that wakes for one request finds cold.
+	statics []Static = []Static{len: 16}
 pub mut:
-	routes []Route
+	routes []Route         // beside statics: a request reads both
 	on_404 []http1.Handler // chain for a miss; empty means a plain-text 404
 	on_405 []http1.Handler // chain for a method mismatch; empty means a plain-text 405
 mut:
-	statics [10]map[string]int // per Method: normalized path -> route index + 1
+	nstatics int
+}
+
+// Static is a route without params, in the slot hash_clean gives its path or the next free one.
+struct Static {
+	path   string // normalized: '/a/b'
+	method http1.Method
+	idx    int // route index + 1, 0 in an empty slot
 }
 
 // find returns the route index for method and path, or not_found /
@@ -94,21 +106,25 @@ pub fn (r &Router) allowed(path string) u16 {
 	return mask
 }
 
+@[direct_array_access]
 fn (r &Router) find_method(method http1.Method, path string, plen int, mut m Match) int {
-	clean := is_clean(path, plen)
-	if clean {
-		key := unsafe { tos(path.str, plen) }
-		// one lookup: entries are index + 1, so a miss reads 0 (`if x := m[key]` allocates
-		// on a miss in V 0.5.2)
-		hit := r.statics[int(method)][key]
-		if hit > 0 {
-			m.n = 0
-			return hit - 1
+	hash := hash_clean(path, plen)
+	if hash >= 0 {
+		mask := r.statics.len - 1
+		mut i := int(hash) & mask
+		// at most half the slots are taken, so an empty one ends the probe
+		for r.statics[i].idx > 0 {
+			s := unsafe { &r.statics[i] }
+			if s.path.len == plen && s.method == method
+				&& unsafe { C.memcmp(s.path.str, path.str, plen) } == 0 {
+				m.n = 0
+				return s.idx - 1
+			}
+			i = (i + 1) & mask
 		}
-	}
-	// static routes beat dynamic ones for every path spelling: the map covered clean
-	// paths, so only an unclean path needs the static scan.
-	if !clean {
+	} else {
+		// static routes beat dynamic ones for every path spelling: the table covered
+		// clean paths, so only an unclean path needs the static scan.
 		for i in 0 .. r.routes.len {
 			if r.routes[i].method == method && r.routes[i].static
 				&& match_segs(r.routes[i].segs, path, plen, mut m) {
@@ -125,19 +141,24 @@ fn (r &Router) find_method(method http1.Method, path string, plen int, mut m Mat
 	return -1
 }
 
-// is_clean is true when path[..plen] is already in key form: '/a/b', no empty segment.
-// plen <= path.len (find trims it from path.len).
+// hash_clean hashes path[..plen] when it is in key form ('/a/b', no empty segment), and is
+// -1 when it is not. plen <= path.len (find trims it from path.len).
 @[direct_array_access]
-fn is_clean(path string, plen int) bool {
+fn hash_clean(path string, plen int) i64 {
 	if plen == 0 || path[0] != `/` {
-		return false
+		return -1
 	}
+	mut h := u32(2166136261)
+	mut prev := u8(`/`)
 	for k in 1 .. plen {
-		if path[k] == `/` && path[k - 1] == `/` {
-			return false
+		b := path[k]
+		if b == `/` && prev == `/` {
+			return -1
 		}
+		h = (h ^ b) * 16777619 // FNV-1a
+		prev = b
 	}
-	return true
+	return i64(h ^ (h >> 15))
 }
 
 fn match_segs(segs []Seg, path string, plen int, mut m Match) bool {

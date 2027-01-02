@@ -91,18 +91,18 @@ fn make_router() &router.Router {
 
 fn run(mut w Worker, mut c Conn, req string) {
 	unsafe {
-		c.rbuf.len = 0
-		c.wbuf.len = 0
+		c.io.rbuf.len = 0
+		c.io.wbuf.len = 0
 	}
-	http1.append_str(mut c.rbuf, req)
+	http1.append_str(mut c.io.rbuf, req)
 	c.close_after = false
-	c.frame.reset()
+	c.io.frame.reset()
 	w.process(mut c)
 }
 
 // response_view borrows the output until the next write or buffer reset.
 fn response_view(c &Conn) string {
-	return http1.str_view(c.wbuf, 0, c.wbuf.len)
+	return http1.str_view(c.io.wbuf, 0, c.io.wbuf.len)
 }
 
 const shapes = {
@@ -133,7 +133,7 @@ fn test_each_shape_is_answered() {
 	assert response_view(c).contains('"count":10}')
 	run(mut w, mut c, shapes['json_gzip'])
 	assert response_view(c).contains('Content-Encoding: gzip\r\n')
-	assert c.rbuf.len == 0 && !c.close_after
+	assert c.io.rbuf.len == 0 && !c.close_after
 }
 
 // The acceptance gate of the whole rewrite: once buffers have grown to their working
@@ -173,7 +173,7 @@ fn test_bad_request_mid_pipeline() {
 	s := response_view(c)
 	assert s.count('\r\n\r\nok') == 2
 	assert s.contains('HTTP/1.1 400 Bad Request\r\n') && s.ends_with('bad header name')
-	assert c.close_after && c.rbuf.len == 0
+	assert c.close_after && c.io.rbuf.len == 0
 }
 
 fn test_expect_continue_and_partial_requests() {
@@ -182,14 +182,14 @@ fn test_expect_continue_and_partial_requests() {
 	run(mut w, mut c,
 		'POST /baseline11?a=1&b=2 HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n')
 	assert response_view(c) == 'HTTP/1.1 100 Continue\r\n\r\n'
-	assert c.reading && c.rbuf.len > 0
+	assert c.reading && c.io.rbuf.len > 0
 	unsafe {
-		c.wbuf.len = 0
+		c.io.wbuf.len = 0
 	}
-	http1.append_str(mut c.rbuf, '20')
+	http1.append_str(mut c.io.rbuf, '20')
 	w.process(mut c)
 	assert response_view(c).ends_with('\r\n\r\n23')
-	assert !c.reading && c.rbuf.len == 0
+	assert !c.reading && c.io.rbuf.len == 0
 }
 
 fn test_no_continue_for_http10() {
@@ -198,7 +198,7 @@ fn test_no_continue_for_http10() {
 	run(mut w, mut c,
 		'POST /baseline11?a=1&b=2 HTTP/1.0\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n')
 	assert !response_view(c).contains('100 Continue')
-	http1.append_str(mut c.rbuf, '20')
+	http1.append_str(mut c.io.rbuf, '20')
 	w.process(mut c)
 	s := response_view(c)
 	assert s.ends_with('\r\n\r\n23') && !s.contains('100 Continue')
@@ -213,21 +213,21 @@ fn test_empty_lines_before_a_request_are_ignored() {
 	run(mut w, mut c, post + '\r\n\r\n\r\n' + ok)
 	s := response_view(c)
 	assert s.count('HTTP/1.1 200 OK') == 2 && s.contains('\r\n\r\n23') && s.ends_with('\r\n\r\nok')
-	assert c.rbuf.len == 0 && !c.reading && !c.close_after
+	assert c.io.rbuf.len == 0 && !c.reading && !c.close_after
 	// only empty lines buffered: nothing to answer, nothing partial
 	run(mut w, mut c, '\r\n\r\n')
-	assert c.wbuf.len == 0 && c.rbuf.len == 0 && !c.reading
+	assert c.io.wbuf.len == 0 && c.io.rbuf.len == 0 && !c.reading
 	// a CR waits for its LF
 	run(mut w, mut c, '\r')
-	assert c.wbuf.len == 0 && c.reading
-	http1.append_str(mut c.rbuf, '\n')
-	http1.append_str(mut c.rbuf, ok)
+	assert c.io.wbuf.len == 0 && c.reading
+	http1.append_str(mut c.io.rbuf, '\n')
+	http1.append_str(mut c.io.rbuf, ok)
 	w.process(mut c)
-	assert response_view(c).ends_with('\r\n\r\nok') && c.rbuf.len == 0
+	assert response_view(c).ends_with('\r\n\r\nok') && c.io.rbuf.len == 0
 	// an HTTP/1.0 request behind an empty line still gets no 100 Continue
 	run(mut w, mut c,
 		'\r\nPOST /baseline11?a=1&b=2 HTTP/1.0\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n')
-	assert c.wbuf.len == 0
+	assert c.io.wbuf.len == 0
 }
 
 fn test_misses_and_missing_host() {
@@ -255,12 +255,12 @@ fn test_pipelining_pauses_at_max_pending() {
 	mut total := first
 	for total < 16 {
 		unsafe {
-			c.wbuf.len = 0
+			c.io.wbuf.len = 0
 		}
 		w.process(mut c)
 		total += response_view(c).count('\r\n\r\nok')
 	}
-	assert total == 16 && c.rbuf.len == 0
+	assert total == 16 && c.io.rbuf.len == 0
 }
 
 fn test_deferred_response_keeps_pipeline_order() {
@@ -268,14 +268,14 @@ fn test_deferred_response_keeps_pipeline_order() {
 	mut c := new_conn()
 	run(mut w, mut c,
 		'GET /delay/5 HTTP/1.1\r\nHost: x\r\n\r\nGET /pipeline HTTP/1.1\r\nHost: x\r\n\r\n')
-	assert c.waiting && c.wbuf.len == 0 && c.rbuf.len > 0 && !c.close_after
+	assert c.waiting && c.io.wbuf.len == 0 && c.io.rbuf.len > 0 && !c.close_after
 	assert w.timers.a.len == 1 && w.timers.a[0].fd == c.fd && w.timers.a[0].gen == c.gen
 	w.resume(mut c)
 	w.process(mut c)
 	assert response_view(c) ==
 		'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 1\r\n\r\n5' +
 			'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\nok'
-	assert !c.waiting && c.rbuf.len == 0
+	assert !c.waiting && c.io.rbuf.len == 0
 }
 
 // Connection: close holds until the deferred response is written, then applies.
@@ -361,7 +361,7 @@ fn test_file_answers_allocate_nothing() {
 	run(mut w, mut c, reqs['304'])
 	assert response_view(c).starts_with('HTTP/1.1 304 ')
 	run(mut w, mut c, reqs['big'])
-	assert c.file_fd >= 0 && c.file_left == http1.file_inline_max + 1
+	assert c.io.file_fd >= 0 && c.io.file_left == http1.file_inline_max + 1
 	c.end_file()
 }
 
@@ -373,13 +373,21 @@ fn request_bytes(req string) []u8 {
 // Inspect the response before finish_lent returns the buffers to the pool.
 fn serve_lent(mut w Worker, mut c Conn, req []u8) {
 	w.lend(mut c)
-	http1.append_bytes(mut c.rbuf, req)
+	http1.append_bytes(mut c.io.rbuf, req)
 	w.process(mut c)
 }
 
 fn finish_lent(mut w Worker, mut c Conn) {
-	c.wbuf.clear()
+	c.io.wbuf.clear()
 	w.settle(mut c)
+}
+
+// serve_whole is serve_lent and finish_lent in one; it returns what was written.
+fn serve_whole(mut w Worker, mut c Conn, req []u8) string {
+	serve_lent(mut w, mut c, req)
+	out := c.io.wbuf.bytestr()
+	finish_lent(mut w, mut c)
+	return out
 }
 
 // A connection holds buffers only while something is in them: once its request is
@@ -387,66 +395,93 @@ fn finish_lent(mut w Worker, mut c Conn) {
 fn test_quiet_connection_holds_no_buffers() {
 	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := &Conn{}
-	assert c.rbuf.cap == 0 && c.wbuf.cap == 0
+	assert c.io.rbuf.cap == 0 && c.io.wbuf.cap == 0
 	req := request_bytes(shapes['get'])
 	serve_lent(mut w, mut c, req)
 	assert response_view(c).ends_with('\r\n\r\n55')
 	finish_lent(mut w, mut c)
-	assert c.rbuf.cap == 0 && c.wbuf.cap == 0 && w.rpool.n == 1 && w.wpool.n == 1
+	assert c.idle() && w.ios.n == 1 && w.rpool.n == 0 && w.wpool.n == 0
 	// a request cut short keeps its read buffer until the rest comes; the write buffer,
 	// empty, goes back
 	serve_lent(mut w, mut c, req[..10])
 	assert response_view(c) == ''
 	finish_lent(mut w, mut c)
-	assert c.rbuf.len == 10 && c.rbuf.cap > 0 && c.wbuf.cap == 0 && w.rpool.n == 0
+	assert c.io.rbuf.len == 10 && c.io.rbuf.cap > 0 && c.io.wbuf.cap == 0 && w.ios.n == 0
+	assert w.rpool.n == 0 && w.wpool.n == 1
 	serve_lent(mut w, mut c, req[10..])
 	assert response_view(c).ends_with('\r\n\r\n55')
 	finish_lent(mut w, mut c)
-	assert c.rbuf.cap == 0 && w.rpool.n == 1
+	assert c.idle() && w.ios.n == 1
 	// output the socket has not taken keeps the write buffer
 	serve_lent(mut w, mut c, req)
 	c.out_armed = true
 	w.settle(mut c)
-	assert c.wbuf.len > 0 && c.wbuf.cap > 0 && c.rbuf.cap == 0
+	assert c.io.wbuf.len > 0 && c.io.wbuf.cap > 0 && c.io.rbuf.cap == 0
 	// a buffer one response grew past what is worth keeping is not pooled
 	c.out_armed = false
-	unsafe { c.wbuf.grow_cap(shrink_wbuf_above) }
+	unsafe { c.io.wbuf.grow_cap(shrink_wbuf_above) }
 	unsafe {
-		c.wbuf.len = 0
+		c.io.wbuf.len = 0
 	}
 	pooled := w.wpool.n
 	w.settle(mut c)
-	assert c.wbuf.cap == 0 && w.wpool.n == pooled && w.bpool.n == 0
+	assert c.io.wbuf.cap == 0 && w.wpool.n == pooled && w.bpool.n == 0
 	// one it grew less is kept apart, a limited number of them, for lend_big
 	assert !c.big_out
 	for i in 0 .. big_pool_max + 2 {
 		c = &Conn{}
 		w.lend(mut c)
-		unsafe { c.wbuf.grow_cap(4 * write_buf_size) }
+		unsafe { c.io.wbuf.grow_cap(4 * write_buf_size) }
 		w.settle(mut c)
-		assert c.wbuf.cap == 0
+		assert c.io.wbuf.cap == 0
 		want := if i < big_pool_max { i + 1 } else { big_pool_max }
 		assert w.bpool.n == want
 	}
 	// a connection whose responses grew wbuf gets a grown one the next time
 	assert c.big_out
 	w.lend(mut c)
-	assert c.wbuf.cap > write_buf_size && w.bpool.n == big_pool_max - 1
+	assert c.io.wbuf.cap > write_buf_size && w.bpool.n == big_pool_max - 1
 	w.settle(mut c)
 	assert w.bpool.n == big_pool_max
 	// any other gets a small one, which lend_big swaps for a grown one
 	mut d := &Conn{}
 	w.lend(mut d)
-	assert d.wbuf.cap == write_buf_size
+	assert d.io.wbuf.cap == write_buf_size
 	small := w.wpool.n
 	w.lend_big(mut d)
-	assert d.wbuf.cap > write_buf_size && w.bpool.n == big_pool_max - 1 && w.wpool.n == small + 1
+	assert d.io.wbuf.cap > write_buf_size && w.bpool.n == big_pool_max - 1 && w.wpool.n == small + 1
 	// and with no grown one left, a small one
 	for w.bpool.n > 0 {
 		_ = w.bpool.take(0)
 	}
 	w.lend(mut c)
-	assert c.wbuf.cap == write_buf_size
+	assert c.io.wbuf.cap == write_buf_size
+}
+
+// A deferred response keeps the connection's Io, with its record, but no buffer. Another
+// connection served meanwhile gets a different one, and the wait answers as it would have.
+fn test_waiting_connection_keeps_its_io() {
+	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut c := &Conn{}
+	mut d := &Conn{}
+	req := 'GET /delay/1 HTTP/1.1\r\nHost: x\r\n\r\n'.bytes()
+	for _ in 0 .. 3 {
+		assert serve_whole(mut w, mut c, req) == ''
+		assert c.waiting && !c.idle() && c.io.rbuf.cap == 0 && c.io.wbuf.cap == 0
+		assert serve_whole(mut w, mut d, shapes['get'].bytes()).ends_with('\r\n\r\n55')
+		assert d.idle() && w.ios.n == 1
+		w.lend(mut c)
+		w.resume(mut c)
+		assert c.io.wbuf.bytestr().starts_with('HTTP/1.1 200 OK\r\n')
+		unsafe {
+			c.io.wbuf.len = 0
+		}
+		w.settle(mut c)
+		// the wait answered from d's buffers: one pair served both
+		assert c.idle() && w.ios.n == 1 && w.bare.n == 1
+		assert w.rpool.n == 0 && w.wpool.n == 0
+	}
+	assert idle_io.rbuf.cap == 0 && idle_io.wbuf.cap == 0 && isnil(idle_io.pending.cb)
 }
 
 // Many quiet connections share a few buffers: served one after another, they never
@@ -465,8 +500,54 @@ fn test_quiet_connections_share_the_pool() {
 			finish_lent(mut w, mut c)
 		}
 	}
-	assert w.rpool.n == 1 && w.wpool.n == 1
-	assert conns.all(it.rbuf.cap == 0 && it.wbuf.cap == 0)
+	assert w.ios.n == 1 && w.rpool.n == 0 && w.wpool.n == 0
+	assert conns.all(it.idle())
+}
+
+// pooled_buffers counts the read and write buffers in w's pools, those inside a free Io too.
+fn pooled_buffers(w &Worker) (int, int) {
+	mut r, mut o := w.rpool.n, w.wpool.n
+	for io in w.ios.slots[..w.ios.n] {
+		r += int(io.rbuf.cap > 0)
+		o += int(io.wbuf.cap > 0)
+	}
+	return r, o
+}
+
+// Connections that wait on a timer in turn share buffers as quiet ones do: there are never
+// more than were in use at the same moment, however many connections wait.
+fn test_waiting_connections_share_the_pool() {
+	req := 'GET /delay/1 HTTP/1.1\r\nHost: x\r\n\r\n'.bytes()
+	for at_once in [1, 4] {
+		mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+		mut conns := []&Conn{}
+		for _ in 0 .. 100 {
+			conns << &Conn{}
+		}
+		for _ in 0 .. 3 {
+			for mut c in conns {
+				assert serve_whole(mut w, mut c, req) == ''
+				assert c.waiting
+			}
+			for i := 0; i < conns.len; i += at_once {
+				for mut c in conns[i..i + at_once] {
+					w.lend(mut c)
+					w.resume(mut c)
+				}
+				for mut c in conns[i..i + at_once] {
+					assert c.io.wbuf.bytestr().starts_with('HTTP/1.1 200 OK\r\n')
+					unsafe {
+						c.io.wbuf.len = 0
+					}
+					w.settle(mut c)
+					assert c.idle()
+				}
+			}
+		}
+		r, o := pooled_buffers(w)
+		assert r == at_once
+		assert o == at_once
+	}
 }
 
 // Lending and taking back allocate nothing once the pools hold a buffer of each.
@@ -507,15 +588,16 @@ fn test_max_headers_limit() {
 	assert response_view(c).starts_with('HTTP/1.1 431 ') && c.close_after
 }
 
-// Every open connection holds a Conn. Boehm hands out sizes in steps: up to 383 bytes cost
-// 384, up to 447 cost 448, up to 511 cost 512 and the next step is 672. `int` is 8 bytes
-// from V 0.5.3 on, so the size there is the larger one.
+// Every open connection holds a Conn, whatever else it does. Boehm hands out up to 127 bytes
+// as 128, two whole cache lines.
 fn test_conn_size() {
-	assert sizeof(Conn) < 384
+	assert sizeof(Conn) < 128
+	// one waiting on a timer or a driver holds an Io too, 256 bytes up to 255
+	assert sizeof(Io) < 256
 }
 
 // Streaming responses on the worker, driven through process and process_waiting like
-// the HTTP/1.1 tests: requests in through c.rbuf, the stream out of c.wbuf.
+// the HTTP/1.1 tests: requests in through c.io.rbuf, the stream out of c.io.wbuf.
 
 struct Counter {
 mut:
@@ -618,7 +700,7 @@ fn stream_worker(opts Options) &Worker {
 
 fn run_stream(mut w Worker, req string) &Conn {
 	mut c := new_conn()
-	http1.append_str(mut c.rbuf, req)
+	http1.append_str(mut c.io.rbuf, req)
 	w.process_waiting(mut c)
 	return c
 }
@@ -626,7 +708,7 @@ fn run_stream(mut w Worker, req string) &Conn {
 fn body_after_head(c &Conn) string {
 	s := response_view(c)
 	start := (s.index('\r\n\r\n') or { panic(s) }) + 4
-	return http1.str_view(c.wbuf, start, s.len - start)
+	return http1.str_view(c.io.wbuf, start, s.len - start)
 }
 
 // An SSE stream: its events as on_open and its timers write them, chunked, then the
@@ -641,7 +723,7 @@ fn test_sse_stream_then_pipelined_request() {
 	assert body_after_head(c).starts_with('1f\r\nid: 1\nevent: hello\ndata: /sse\n\n\r\n' +
 		'15\r\nevent: tick\ndata: x\n\n\r\n'.repeat(2) + '0\r\n\r\nHTTP/1.1 200 OK\r\n')
 	assert s.ends_with('\r\n\r\nafter')
-	assert counts.closed == closed + 1 && isnil(c.st) && !c.close_after && c.rbuf.len == 0
+	assert counts.closed == closed + 1 && isnil(c.st) && !c.close_after && c.io.rbuf.len == 0
 }
 
 // A body generated as the client takes it: on_drain runs each time the output is out.
@@ -660,7 +742,7 @@ fn test_stream_generated_on_drain() {
 fn test_stream_with_connection_close() {
 	mut w := stream_worker(Options{})
 	mut c := new_conn()
-	http1.append_str(mut c.rbuf, 'GET /sse?n=1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
+	http1.append_str(mut c.io.rbuf, 'GET /sse?n=1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
 	w.process(mut c)
 	assert !isnil(c.st) && !c.close_after && !c.reading
 	for !isnil(c.st) {
@@ -674,11 +756,11 @@ fn test_stream_with_connection_close() {
 fn open_sub(mut w Worker) (&Conn, &FdTable) {
 	mut c := new_conn()
 	c.reset(3)
-	http1.append_str(mut c.rbuf, 'GET /sub HTTP/1.1\r\nHost: x\r\n\r\n')
+	http1.append_str(mut c.io.rbuf, 'GET /sub HTTP/1.1\r\nHost: x\r\n\r\n')
 	w.process(mut c)
 	assert !isnil(c.st) && c.live.subs.len == 1
 	unsafe {
-		c.wbuf.len = 0
+		c.io.wbuf.len = 0
 	}
 	mut conns := &FdTable{}
 	conns.set(3, c)
@@ -768,7 +850,7 @@ fn test_stream_allocates_nothing() {
 		touched.clear()
 		c.touched = false
 		unsafe {
-			c.wbuf.len = 0
+			c.io.wbuf.len = 0
 		}
 	}
 	assert http1.allocated_bytes() - before == 0
@@ -1133,26 +1215,26 @@ fn after_head(b []u8) []u8 {
 }
 
 fn feed_request(mut w Worker, mut c Conn, req string) {
-	http1.append_str(mut c.rbuf, req)
+	http1.append_str(mut c.io.rbuf, req)
 	process_input(mut w, mut c)
 }
 
 fn feed(mut w Worker, mut c Conn, b []u8) {
-	unsafe { c.rbuf.push_many(b.data, b.len) }
+	unsafe { c.io.rbuf.push_many(b.data, b.len) }
 	process_input(mut w, mut c)
 }
 
 fn feed_frame[T](mut w Worker, mut c Conn, op u8, fin bool, payload T) {
-	append_cframe(mut c.rbuf, op, fin, payload)
+	append_cframe(mut c.io.rbuf, op, fin, payload)
 	process_input(mut w, mut c)
 }
 
 fn process_input(mut w Worker, mut c Conn) {
 	w.process(mut c)
-	for !c.close_after && c.rbuf.len > 0 {
-		before := c.rbuf.len
+	for !c.close_after && c.io.rbuf.len > 0 {
+		before := c.io.rbuf.len
 		w.process(mut c)
-		if c.rbuf.len == before {
+		if c.io.rbuf.len == before {
 			break
 		}
 	}
@@ -1172,7 +1254,7 @@ fn upgraded_echo() (&Worker, &Conn) {
 
 fn fresh_echo() (&Worker, &Conn) {
 	w, mut c := upgraded_echo()
-	c.wbuf.clear()
+	c.io.wbuf.clear()
 	return w, c
 }
 
@@ -1189,29 +1271,29 @@ fn test_handshake() {
 fn test_echo_text_binary_and_burst() {
 	mut w, mut c := fresh_echo()
 	bin := []u8{len: 256, init: u8(index * 7)}
-	append_cframe(mut c.rbuf, http1.ws_text, true, 'hello')
-	append_cframe(mut c.rbuf, http1.ws_binary, true, bin)
+	append_cframe(mut c.io.rbuf, http1.ws_text, true, 'hello')
+	append_cframe(mut c.io.rbuf, http1.ws_binary, true, bin)
 	for i in 0 .. 5 {
-		append_cframe(mut c.rbuf, http1.ws_text, true, 'msg-${i}')
+		append_cframe(mut c.io.rbuf, http1.ws_text, true, 'msg-${i}')
 	}
 	process_input(mut w, mut c)
-	f := sframes(c.wbuf)
+	f := sframes(c.io.wbuf)
 	assert f.len == 7
 	assert f[0].op == http1.ws_text && f[0].fin && f[0].text() == 'hello'
 	assert f[1].op == http1.ws_binary && f[1].data == bin
 	for i in 0 .. 5 {
 		assert f[2 + i].text() == 'msg-${i}'
 	}
-	assert c.rbuf.len == 0
+	assert c.io.rbuf.len == 0
 }
 
 fn test_frames_behind_the_upgrade_in_one_read() {
 	mut w := new_ws_worker(Options{ send_date: false })
 	mut c := new_conn()
-	http1.append_str(mut c.rbuf, ws_upgrade)
-	append_cframe(mut c.rbuf, http1.ws_text, true, 'early')
+	http1.append_str(mut c.io.rbuf, ws_upgrade)
+	append_cframe(mut c.io.rbuf, http1.ws_text, true, 'early')
 	process_input(mut w, mut c)
-	f := single_sframe(after_head(c.wbuf))
+	f := single_sframe(after_head(c.io.wbuf))
 	assert f.text() == 'early'
 }
 
@@ -1222,10 +1304,10 @@ fn test_frames_split_across_reads() {
 	for i in 0 .. b.len {
 		feed(mut w, mut c, b[i..i + 1])
 		if i < b.len - 1 {
-			assert c.wbuf.len == 0
+			assert c.io.wbuf.len == 0
 		}
 	}
-	f := single_sframe(c.wbuf)
+	f := single_sframe(c.io.wbuf)
 	assert f.text() == msg
 }
 
@@ -1233,19 +1315,19 @@ fn test_large_message_uses_64_bit_length() {
 	mut w, mut c := fresh_echo()
 	bin := []u8{len: 70000, init: u8(index)}
 	feed_frame(mut w, mut c, http1.ws_binary, true, bin)
-	f := single_sframe(c.wbuf)
+	f := single_sframe(c.io.wbuf)
 	assert f.data == bin
-	assert c.wbuf[1] == 127
+	assert c.io.wbuf[1] == 127
 }
 
 fn test_fragments_with_ping_between() {
 	mut w, mut c := fresh_echo()
-	append_cframe(mut c.rbuf, http1.ws_text, false, 'frag')
-	append_cframe(mut c.rbuf, 0, false, 'men')
-	append_cframe(mut c.rbuf, http1.ws_ping, true, 'p!')
-	append_cframe(mut c.rbuf, 0, true, 'ted')
+	append_cframe(mut c.io.rbuf, http1.ws_text, false, 'frag')
+	append_cframe(mut c.io.rbuf, 0, false, 'men')
+	append_cframe(mut c.io.rbuf, http1.ws_ping, true, 'p!')
+	append_cframe(mut c.io.rbuf, 0, true, 'ted')
 	process_input(mut w, mut c)
-	f := sframes(c.wbuf)
+	f := sframes(c.io.wbuf)
 	assert f.len == 2
 	assert f[0].op == http1.ws_pong && f[0].text() == 'p!'
 	assert f[1].op == http1.ws_text && f[1].text() == 'fragmented'
@@ -1260,15 +1342,15 @@ fn test_fragments_share_a_budget() {
 	feed_frame(mut w, mut c, http1.ws_text, false, 'abc')
 	assert w.ws_held == 3
 	feed_frame(mut w, mut c, 0, true, 'de')
-	assert w.ws_held == 0 && single_sframe(c.wbuf).text() == 'abcde'
+	assert w.ws_held == 0 && single_sframe(c.io.wbuf).text() == 'abcde'
 	unsafe {
-		c.wbuf.len = 0
+		c.io.wbuf.len = 0
 	}
 	w.ws_held = ws_held_max - 4 // what other connections are joining
 	feed_frame(mut w, mut c, http1.ws_text, false, 'abcd')
 	assert !c.close_after && w.ws_held == ws_held_max
 	feed_frame(mut w, mut c, 0, false, 'e')
-	f := single_sframe(c.wbuf)
+	f := single_sframe(c.io.wbuf)
 	assert f.op == http1.ws_close
 	assert c.close_after && c.live.ws_code == 1013
 }
@@ -1276,7 +1358,7 @@ fn test_fragments_share_a_budget() {
 fn test_pong_is_absorbed() {
 	mut w, mut c := fresh_echo()
 	feed_frame(mut w, mut c, http1.ws_pong, true, []u8{})
-	assert c.wbuf.len == 0 && !c.close_after
+	assert c.io.wbuf.len == 0 && !c.close_after
 }
 
 fn test_client_close_is_answered() {
@@ -1284,13 +1366,13 @@ fn test_client_close_is_answered() {
 	mut b := cclose(1000)
 	append_cframe(mut b, http1.ws_text, true, 'after close')
 	feed(mut w, mut c, b)
-	f := single_sframe(c.wbuf)
+	f := single_sframe(c.io.wbuf)
 	assert f.op == http1.ws_close && f.data == [u8(0x03), 0xe8]
-	assert c.close_after && c.live.ws_code == 1000 && c.rbuf.len == 0
+	assert c.close_after && c.live.ws_code == 1000 && c.io.rbuf.len == 0
 	// a Close without a code is answered without one
 	mut w2, mut c2 := fresh_echo()
 	feed_frame(mut w2, mut c2, http1.ws_close, true, []u8{})
-	f2 := single_sframe(c2.wbuf)
+	f2 := single_sframe(c2.io.wbuf)
 	assert f2.data.len == 0 && c2.live.ws_code == 1005
 }
 
@@ -1305,13 +1387,13 @@ mut:
 fn (mut t ProtocolErrorTest) open_small() {
 	t.conn.reset(3)
 	feed_request(mut t.worker, mut t.conn, small_upgrade)
-	t.conn.wbuf.clear()
+	t.conn.io.wbuf.clear()
 }
 
 fn (mut t ProtocolErrorTest) fails_with(b []u8, code int) {
 	t.open_small()
 	feed(mut t.worker, mut t.conn, b)
-	f := single_sframe(t.conn.wbuf)
+	f := single_sframe(t.conn.io.wbuf)
 	assert f.op == http1.ws_close, b.hex()
 	got := int(u16(f.data[0]) << 8 | u16(f.data[1]))
 	assert got == code && t.conn.close_after && t.conn.live.ws_code == code, b.hex()
@@ -1356,24 +1438,24 @@ fn test_protocol_errors_close_the_connection() {
 	t.fails_with(t.frame, 1009)
 	// the size check comes from the header alone, before the payload arrives
 	t.open_small()
-	append_client_header(mut t.conn.rbuf, http1.ws_binary, true, 1 << 20)
+	append_client_header(mut t.conn.io.rbuf, http1.ws_binary, true, 1 << 20)
 	process_input(mut t.worker, mut t.conn)
 	assert t.conn.close_after && t.conn.live.ws_code == 1009
 }
 
 fn test_server_close_waits_for_the_client() {
 	mut w, mut c := fresh_echo()
-	append_cframe(mut c.rbuf, http1.ws_text, true, 'bye')
-	append_cframe(mut c.rbuf, http1.ws_text, true, 'ignored')
+	append_cframe(mut c.io.rbuf, http1.ws_text, true, 'bye')
+	append_cframe(mut c.io.rbuf, http1.ws_text, true, 'ignored')
 	process_input(mut w, mut c)
-	f := single_sframe(c.wbuf)
+	f := single_sframe(c.io.wbuf)
 	assert f.op == http1.ws_close && f.text()[2..] == 'done'
 	assert c.ws_closing && !c.close_after
 	unsafe {
-		c.wbuf.len = 0
+		c.io.wbuf.len = 0
 	}
 	feed(mut w, mut c, cclose(4000))
-	assert c.wbuf.len == 0 && c.close_after && c.live.ws_code == 4000
+	assert c.io.wbuf.len == 0 && c.close_after && c.live.ws_code == 4000
 }
 
 fn test_ws_subprotocol_is_case_sensitive() {
@@ -1410,19 +1492,19 @@ fn test_open_close_params_and_subprotocol() {
 	assert response_view(c).contains('Sec-WebSocket-Protocol: v2.chat\r\n')
 	assert seen.opened == 1 && seen.room == 'blue'
 	// on_open's message follows the 101 in the same output
-	f := single_sframe(after_head(c.wbuf))
+	f := single_sframe(after_head(c.io.wbuf))
 	assert f.text() == 'hi blue'
 	assert w.ws.protocol() == 'v2.chat'
 	unsafe {
-		c.wbuf.len = 0
+		c.io.wbuf.len = 0
 	}
 	feed(mut w, mut c, cclose(1001))
 	unsafe {
-		c.wbuf.len = 0
+		c.io.wbuf.len = 0
 	}
 	w.ws_end(mut c)
 	w.ws_end(mut c)
-	assert seen.closed == [1001] && c.wbuf.len == 0 && isnil(c.ws)
+	assert seen.closed == [1001] && c.io.wbuf.len == 0 && isnil(c.ws)
 	mut c2 := new_conn()
 	feed_request(mut w, mut c2, upgrade_req('/room/red', ''))
 	assert !response_view(c2).contains('Sec-WebSocket-Protocol')
@@ -1447,8 +1529,8 @@ fn test_bad_upgrades_are_refused() {
 	}
 	for raw, code in cases {
 		unsafe {
-			c.rbuf.len = 0
-			c.wbuf.len = 0
+			c.io.rbuf.len = 0
+			c.io.wbuf.len = 0
 		}
 		c.reset(3)
 		feed_request(mut w, mut c, raw)
@@ -1457,7 +1539,7 @@ fn test_bad_upgrades_are_refused() {
 		assert isnil(c.ws), raw
 	}
 	unsafe {
-		c.wbuf.len = 0
+		c.io.wbuf.len = 0
 	}
 	c.reset(3)
 	feed_request(mut w, mut c, old_version)
@@ -1472,22 +1554,22 @@ fn test_backpressure_pauses_reading_frames() {
 	mut c := new_conn()
 	feed_request(mut w, mut c, ws_upgrade)
 	unsafe {
-		c.wbuf.len = 0
+		c.io.wbuf.len = 0
 	}
 	b := ctext('0123456789').repeat(20)
-	unsafe { c.rbuf.push_many(b.data, b.len) }
+	unsafe { c.io.rbuf.push_many(b.data, b.len) }
 	w.process(mut c)
-	first := count_sframes(c.wbuf)
+	first := count_sframes(c.io.wbuf)
 	assert first > 0 && first < 20
 	mut total := first
 	for total < 20 {
 		unsafe {
-			c.wbuf.len = 0
+			c.io.wbuf.len = 0
 		}
 		w.process(mut c)
-		total += count_sframes(c.wbuf)
+		total += count_sframes(c.io.wbuf)
 	}
-	assert total == 20 && c.rbuf.len == 0
+	assert total == 20 && c.io.rbuf.len == 0
 }
 
 fn test_echo_allocates_nothing() {
@@ -1498,8 +1580,8 @@ fn test_echo_allocates_nothing() {
 	append_cframe(mut b, http1.ws_ping, true, 'p')
 	run_ws := fn [b] (mut w Worker, mut c Conn) {
 		unsafe {
-			c.wbuf.len = 0
-			c.rbuf.push_many(b.data, b.len)
+			c.io.wbuf.len = 0
+			c.io.rbuf.push_many(b.data, b.len)
 		}
 		w.process(mut c)
 	}
@@ -1511,7 +1593,7 @@ fn test_echo_allocates_nothing() {
 		run_ws(mut w, mut c)
 	}
 	assert http1.allocated_bytes() - before == 0
-	assert sframes(c.wbuf).len == 3
+	assert sframes(c.io.wbuf).len == 3
 }
 
 fn topic_size(w &Worker, name string) int {
@@ -1528,7 +1610,7 @@ fn joined(mut w Worker, fd int, mut conns FdTable) &Conn {
 	conns.set(fd, c)
 	feed_request(mut w, mut c, chat_upgrade)
 	unsafe {
-		c.wbuf.len = 0
+		c.io.wbuf.len = 0
 	}
 	return c
 }
@@ -1536,7 +1618,7 @@ fn joined(mut w Worker, fd int, mut conns FdTable) &Conn {
 fn clear_out(cs []&Conn) {
 	for c in cs {
 		unsafe {
-			c.wbuf.len = 0
+			c.io.wbuf.len = 0
 		}
 	}
 }
@@ -1579,34 +1661,34 @@ fn test_publish_subscribe_and_direct_send() {
 	assert topic_size(w, 'room') == 2 && b.live.subs.len == 1
 	clear_out(clients)
 	feed_frame(mut w, mut a, http1.ws_text, true, 'pub:room:hello')
-	assert a.wbuf.len == 0 // nothing until the inbox is drained
+	assert a.io.wbuf.len == 0 // nothing until the inbox is drained
 	touched := deliver_all(mut w, mut h, &conns)
-	assert single_sframe(b.wbuf).text() == 'hello' && a.wbuf.len == 0 && c.wbuf.len == 0
+	assert single_sframe(b.io.wbuf).text() == 'hello' && a.io.wbuf.len == 0 && c.io.wbuf.len == 0
 	assert touched.len == 1 && voidptr(touched[0]) == voidptr(b)
 	// from outside a callback every subscriber gets it, the publisher too
 	clear_out(clients)
 	h.post(http1.ws_post('room', http1.WsId{}, http1.WsId{}, http1.ws_binary, c'x', 1))
 	h.post(http1.ws_post('nobody', http1.WsId{}, http1.WsId{}, http1.ws_text, c'y', 1))
 	deliver_all(mut w, mut h, &conns)
-	binary_frame := single_sframe(a.wbuf)
-	assert binary_frame.op == http1.ws_binary && binary_frame.text() == 'x' && single_sframe(b.wbuf).text() == 'x'
-	assert c.wbuf.len == 0
+	binary_frame := single_sframe(a.io.wbuf)
+	assert binary_frame.op == http1.ws_binary && binary_frame.text() == 'x' && single_sframe(b.io.wbuf).text() == 'x'
+	assert c.io.wbuf.len == 0
 	// direct send by id; a stale id (the connection was replaced) is dropped
 	clear_out(clients)
 	feed_frame(mut w, mut c, http1.ws_text, true, 'id')
-	parts := single_sframe(c.wbuf).text().split(' ')
+	parts := single_sframe(c.io.wbuf).text().split(' ')
 	id := http1.WsId{
 		worker: parts[0].int()
 		fd:     parts[1].int()
 		gen:    u32(parts[2].int())
 	}
 	assert id.fd == 5 && id.gen == c.gen
-	c.wbuf.clear()
+	c.io.wbuf.clear()
 	h.post(http1.ws_post('', id, http1.WsId{}, http1.ws_text, c'dm', 2))
 	h.post(http1.ws_post('', http1.WsId{ fd: 5, gen: c.gen + 100 }, http1.WsId{}, http1.ws_text,
 		c'stale', 5))
 	deliver_all(mut w, mut h, &conns)
-	assert single_sframe(c.wbuf).text() == 'dm'
+	assert single_sframe(c.io.wbuf).text() == 'dm'
 	// unsubscribe and close leave the topic, the last one out removes it
 	feed_frame(mut w, mut b, http1.ws_text, true, 'unsub:room')
 	assert topic_size(w, 'room') == 1 && b.live.subs.len == 0
@@ -1628,7 +1710,7 @@ fn test_publish_to_a_slow_client_closes_it() {
 		h.post(http1.ws_post('t', http1.WsId{}, http1.WsId{}, http1.ws_text, c'0123456789', 10))
 	}
 	deliver_all(mut w, mut h, &conns)
-	f := sframes(a.wbuf)
+	f := sframes(a.io.wbuf)
 	assert f.last().op == http1.ws_close && a.close_after && a.live.ws_code == 1008
 	assert f.len < 50
 }
@@ -1661,11 +1743,11 @@ fn fuzz_worker() &Worker {
 }
 
 fn fuzz_feed(mut w Worker, mut c Conn, b []u8) {
-	unsafe { c.rbuf.push_many(b.data, b.len) }
+	unsafe { c.io.rbuf.push_many(b.data, b.len) }
 	for {
-		before := c.rbuf.len
+		before := c.io.rbuf.len
 		w.process(mut c)
-		if c.close_after || c.rbuf.len == 0 || c.rbuf.len == before {
+		if c.close_after || c.io.rbuf.len == 0 || c.io.rbuf.len == before {
 			break
 		}
 	}
@@ -1681,7 +1763,7 @@ fn upgrade(mut w Worker, mut c Conn, request []u8) {
 	fuzz_feed(mut w, mut c, request)
 	assert !isnil(c.ws) && response_view(c).starts_with('HTTP/1.1 101 ')
 	unsafe {
-		c.wbuf.len = 0
+		c.io.wbuf.len = 0
 	}
 }
 
@@ -1735,7 +1817,7 @@ fn frame_size(b []u8) u64 {
 
 // Check each server frame in place. A closing connection must end with exactly one Close.
 fn check_server_frames(c &Conn, input []u8) {
-	b := c.wbuf
+	b := c.io.wbuf
 	mut closes := 0
 	mut close_start := 0
 	mut close_end := 0
@@ -1869,8 +1951,8 @@ fn test_fuzz_ws_frames() {
 		}
 		check_server_frames(c, b)
 		if !c.close_after {
-			size := frame_size(c.rbuf)
-			assert size == 0 || size > u64(c.rbuf.len), b.hex()
+			size := frame_size(c.io.rbuf)
+			assert size == 0 || size > u64(c.io.rbuf.len), b.hex()
 		}
 		w.ws_end(mut c)
 	}
@@ -1951,12 +2033,12 @@ fn h1_answers(mut w Worker, mut c Conn, b []u8, cuts []int) (string, bool, strin
 	c.reset(3)
 	mut at := 0
 	for cut in cuts {
-		unsafe { c.rbuf.push_many(&u8(b.data) + at, cut - at) }
+		unsafe { c.io.rbuf.push_many(&u8(b.data) + at, cut - at) }
 		at = cut
 		for {
-			before := c.rbuf.len
+			before := c.io.rbuf.len
 			w.process(mut c)
-			if c.close_after || c.rbuf.len == 0 || c.rbuf.len == before {
+			if c.close_after || c.io.rbuf.len == 0 || c.io.rbuf.len == before {
 				break
 			}
 		}
@@ -1964,10 +2046,10 @@ fn h1_answers(mut w Worker, mut c Conn, b []u8, cuts []int) (string, bool, strin
 			break
 		}
 	}
-	return c.wbuf.bytestr(), c.close_after, if c.close_after {
+	return c.io.wbuf.bytestr(), c.close_after, if c.close_after {
 		''
 	} else {
-		c.rbuf.bytestr()
+		c.io.rbuf.bytestr()
 	}
 }
 

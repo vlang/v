@@ -32,6 +32,28 @@ fn (mut t RoundTrip) round_trip(src string) ?string {
 	return json_output(t.out)
 }
 
+// A document holds its own copy of every key and string: what it was read from may change
+// or go away, and the values stay.
+fn test_a_document_outlives_its_source() {
+	src := r'{"plain":["text of more than sixteen bytes","","x"],"esc\u0061ped":"a\nb"}'
+	mut b := src.bytes()
+	mut d := jsondoc.Doc{}
+	root := d.parse(b)?
+	for i in 0 .. b.len {
+		b[i] = `#`
+	}
+	mut out := []u8{}
+	encode_into(mut out, root)
+	assert out.bytestr() == r'{"plain":["text of more than sixteen bytes","","x"],"escaped":"a\nb"}'
+}
+
+fn write_float_doc(mut out []u8, f f64) {
+	p := write_doc_float(mut out, unsafe { &u8(out.data) + out.len }, f)
+	unsafe {
+		out.len = int(p - &u8(out.data))
+	}
+}
+
 // reorder reverses every array, then rotates it right by k (HttpArena's json profile):
 // that is each side of the cut at k mod n reversed in place.
 fn reorder(v jsondoc.Value, k i64) {
@@ -296,7 +318,7 @@ fn test_doc_floats_read_and_write_exactly() {
 		}
 		out.clear()
 		out << `[`
-		_ = write_doc_float(mut out, f)
+		write_float_doc(mut out, f)
 		out << `]`
 		back := d.parse(out) or { panic('wrote what it does not take: ${out.bytestr()}') }
 		assert back.at(0).kind() == .float, out.bytestr()
@@ -318,7 +340,7 @@ fn test_doc_float_edges() {
 			assert math.f64_bits(f) == math.f64_bits(C.strtod(&char(s.str), unsafe { nil })), s
 		}
 		mut out := []u8{}
-		_ = write_doc_float(mut out, f)
+		write_float_doc(mut out, f)
 		back := d.parse(out) or { panic('wrote what it does not take: ${out.bytestr()}') }
 		assert back.kind() == .float, out.bytestr()
 		assert math.f64_bits(back.as_f64()) == math.f64_bits(f), '${s} -> ${out.bytestr()}'
@@ -681,7 +703,7 @@ fn test_escapes_are_found_at_every_offset() {
 // Short strings and the tail of long ones take other paths than the eight-byte turns:
 // every length, with an escape at every offset and with none.
 fn test_escapes_are_found_in_strings_of_every_length() {
-	for n in 0 .. 21 {
+	for n in 0 .. 70 {
 		plain := 'b'.repeat(n)
 		check_encoding(plain, '"' + plain + '"')
 		for at in 0 .. n {
@@ -735,6 +757,27 @@ fn test_floats_round_trip() {
 	assert round_trip_float(1e300) == 1e300
 	check_encoding(math.nan(), 'null')
 	check_encoding(math.inf(1), 'null')
+}
+
+// A slice has the array's bytes after it: what is written goes into a copy.
+fn test_encoding_into_a_slice_leaves_its_array_alone() {
+	whole := 'keep me as I am'.bytes()
+	mut out := unsafe { whole[..4] }
+	assert encode_into(mut out, 'x') == 3
+	assert out.bytestr() == 'keep"x"'
+	assert whole.bytestr() == 'keep me as I am'
+}
+
+// Every length of what is already there, so that each writer meets the end of the buffer.
+fn test_a_buffer_grows_at_any_point() {
+	p := sample()
+	want := encoded_bytes(p).bytestr()
+	for cap in 0 .. want.len + 40 {
+		mut out := []u8{cap: cap}
+		out << `>`
+		assert encode_into(mut out, p) == want.len
+		assert out.bytestr() == '>' + want
+	}
 }
 
 fn test_encoding_allocates_nothing() {
@@ -903,22 +946,19 @@ fn test_enum_numbers_allocate_nothing() {
 	assert u64(gc_heap_usage().total_bytes) - before == 0
 }
 
-// With .attributes, that is: V 0.5.2's .attrs is an array on every use.
 fn test_attributes_allocate_nothing() {
-	$if new_int ? {
-		w := WithRaw{
-			id:   1
-			tags: '[]'
-		}
-		mut out := []u8{cap: 4096}
-		encode_into(mut out, w)
-		before := u64(gc_heap_usage().total_bytes)
-		for _ in 0 .. 10000 {
-			unsafe {
-				out.len = 0
-			}
-			encode_into(mut out, w)
-		}
-		assert u64(gc_heap_usage().total_bytes) - before == 0
+	w := WithRaw{
+		id:   1
+		tags: '[]'
 	}
+	mut out := []u8{cap: 4096}
+	encode_into(mut out, w)
+	before := u64(gc_heap_usage().total_bytes)
+	for _ in 0 .. 10000 {
+		unsafe {
+			out.len = 0
+		}
+		encode_into(mut out, w)
+	}
+	assert u64(gc_heap_usage().total_bytes) - before == 0
 }

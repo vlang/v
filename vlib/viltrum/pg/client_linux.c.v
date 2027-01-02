@@ -2,6 +2,7 @@ module pg
 
 import time
 import viltrum.driver
+import viltrum.engine
 import viltrum.http1
 
 // The client's sockets, and the driver.Driver methods the worker calls: connections
@@ -17,10 +18,6 @@ fn new_client(spec &Spec, mut io driver.DriverIo) !driver.Driver {
 		tag:   u64(spec.id + 1) << 48
 		sweep: mono_ms() + 1000
 	} // cold: once per database and worker
-	// V 0.5.2 answers `d is http1.Querier` (Ctx.db_query) only for a type converted to
-	// it somewhere in the program
-	q := http1.Querier(cl)
-	_ = q
 	return cl
 }
 
@@ -36,7 +33,13 @@ pub fn (mut cl Client) readable(mut io driver.DriverIo, fd int) {
 		}
 		return
 	}
-	cl.read(mut peer)
+	if peer.state == .asking {
+		cl.tls_answer(mut peer)
+	} else if peer.state == .handshake {
+		cl.tls_step(mut peer)
+	} else {
+		cl.read(mut peer)
+	}
 }
 
 // writable sends what a connection had left, or logs in once it is connected.
@@ -45,6 +48,12 @@ pub fn (mut cl Client) writable(mut io driver.DriverIo, fd int) {
 		return
 	}
 	mut peer := cl.by_fd[fd]
+	if peer.state == .handshake {
+		if peer.out_armed {
+			cl.tls_step(mut peer)
+		}
+		return
+	}
 	if peer.state != .connecting {
 		if peer.out_armed {
 			cl.send(mut peer)
@@ -55,14 +64,73 @@ pub fn (mut cl Client) writable(mut io driver.DriverIo, fd int) {
 		cl.lost(mut peer, .connect)
 		return
 	}
+	if isnil(cl.spec.tls) {
+		cl.begin(mut peer)
+	} else if cl.spec.redis {
+		cl.tls_start(mut peer)
+	} else {
+		peer.state = .asking
+		pg_put_ssl_request(mut peer.wbuf)
+		cl.send(mut peer)
+	}
+}
+
+// begin speaks the database's own protocol, once the connection is up and TLS, if any, on.
+fn (mut cl Client) begin(mut peer Peer) {
 	if cl.spec.redis {
 		peer.state = .open
 		cl.prepare(mut peer)
 		cl.fill(mut peer)
 	} else {
 		peer.state = .login
+		pg_put_startup(mut peer.wbuf, cl.spec)
 	}
 	cl.send(mut peer) // the StartupMessage, or AUTH, SELECT and the first commands
+}
+
+// tls_answer reads the answer to the SSLRequest: one byte and no more, so that whatever
+// someone on the way put behind it in the clear meets the handshake, not the login. A server
+// without TLS is refused: the URL asked for it.
+fn (mut cl Client) tls_answer(mut peer Peer) {
+	mut b := u8(0)
+	r := int(C.recv(peer.fd, &b, 1, 0))
+	if r < 0 && (C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK || C.errno == C.EINTR) {
+		return
+	}
+	if r == 1 && b == `S` {
+		cl.tls_start(mut peer)
+		return
+	}
+	if r == 1 && !cl.warned {
+		cl.warned = true
+		eprintln('[viltrum] postgres: the server does not take TLS, which sslmode asks for') // cold: once per worker and database
+	}
+	cl.lost(mut peer, .connect)
+}
+
+fn (mut cl Client) tls_start(mut peer Peer) {
+	peer.tls = cl.spec.tls.session(&peer.fd)
+	if isnil(peer.tls) {
+		cl.lost(mut peer, .connect)
+		return
+	}
+	peer.state = .handshake
+	cl.tls_step(mut peer)
+}
+
+// tls_step advances the handshake as far as the socket allows.
+// shortcut: on the loop at once, where a fetch's waits its turn (Loop.next_handshake): a
+// pool has a few connections, not 64. Queue them if max_conns in the dozens is common.
+fn (mut cl Client) tls_step(mut peer Peer) {
+	r := peer.tls.handshake()
+	if r == engine.hs_done {
+		cl.begin(mut peer)
+	} else if r == engine.hs_failed {
+		cl.lost(mut peer, .connect) // PeerTls said why
+	} else if peer.out_armed != (r == engine.hs_want_write) {
+		peer.out_armed = !peer.out_armed
+		cl.io.watch(peer.fd, true, peer.out_armed)
+	}
 }
 
 // tick runs after every handler and callback of the turn: the results they read may
@@ -102,9 +170,17 @@ pub fn (mut cl Client) tick(mut io driver.DriverIo, now u64) {
 pub fn (mut cl Client) close(mut io driver.DriverIo) {
 	for i in 0 .. cl.by_fd.len {
 		if !isnil(cl.by_fd[i]) {
+			cl.by_fd[i].tls_end()
 			C.close(cl.by_fd[i].fd)
 			cl.by_fd[i] = unsafe { nil }
 		}
+	}
+}
+
+fn (mut peer Peer) tls_end() {
+	if !isnil(peer.tls) {
+		peer.tls.close()
+		peer.tls = unsafe { nil }
 	}
 }
 
@@ -139,19 +215,50 @@ fn (mut cl Client) connect(mut peer Peer) {
 	cl.io.watch(fd, true, true)
 }
 
+// put is send over peer's transport: bytes taken, -1 when the socket is full, -2 on error.
+fn (mut peer Peer) put(buf &u8, n int) int {
+	if !isnil(peer.tls) {
+		return peer.tls.write(buf, n)
+	}
+	for {
+		r := int(C.send(peer.fd, buf, n, C.MSG_NOSIGNAL))
+		if r >= 0 {
+			return r
+		}
+		if C.errno != C.EINTR {
+			break
+		}
+	}
+	return if C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK { -1 } else { -2 }
+}
+
+// take is recv over peer's transport: bytes read, 0 or less than -1 when the connection is
+// over, -1 when nothing is available now.
+fn (mut peer Peer) take(buf &u8, n int) int {
+	if !isnil(peer.tls) {
+		return peer.tls.read(buf, n)
+	}
+	for {
+		r := int(C.recv(peer.fd, buf, n, 0))
+		if r >= 0 {
+			return r
+		}
+		if C.errno != C.EINTR {
+			break
+		}
+	}
+	return if C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK { -1 } else { -2 }
+}
+
 // send writes what peer has to send; the rest goes when the socket takes it.
 fn (mut cl Client) send(mut peer Peer) {
 	for peer.woff < peer.wbuf.len {
-		r := int(C.send(peer.fd, unsafe { &u8(peer.wbuf.data) + peer.woff },
-			peer.wbuf.len - peer.woff, C.MSG_NOSIGNAL))
+		r := peer.put(unsafe { &u8(peer.wbuf.data) + peer.woff }, peer.wbuf.len - peer.woff)
 		if r >= 0 {
 			peer.woff += r
 			continue
 		}
-		if C.errno == C.EINTR {
-			continue
-		}
-		if C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK {
+		if r == -1 {
 			if !peer.out_armed {
 				peer.out_armed = true
 				cl.io.watch(peer.fd, true, true)
@@ -183,30 +290,28 @@ fn (mut cl Client) read(mut peer Peer) {
 	for {
 		if peer.rbuf.len == peer.rbuf.cap {
 			if peer.rbuf.len - peer.qstart > limit {
-				break // frames ends the query
+				if isnil(peer.tls) {
+					break // frames ends the query
+				}
+				peer.tls.last_reads() // at most a read-ahead and a record more
 			}
 			// cold: a result larger than the buffer. Results this turn already handed out
 			// keep viewing the old block, which the GC holds while they do.
 			unsafe { peer.rbuf.grow_cap(peer.rbuf.cap) }
 		}
 		spare := peer.rbuf.cap - peer.rbuf.len
-		r := int(C.recv(peer.fd, unsafe { &u8(peer.rbuf.data) + peer.rbuf.len }, spare, 0))
+		r := peer.take(unsafe { &u8(peer.rbuf.data) + peer.rbuf.len }, spare)
 		if r > 0 {
 			unsafe {
 				peer.rbuf.len += r
 			}
-			if r < spare {
+			// a TLS read is one record at most: read on, epoll does not see what TLS holds
+			if r < spare && isnil(peer.tls) {
 				break
 			}
 			continue
 		}
-		if r < 0 && C.errno == C.EINTR {
-			continue
-		}
-		if r < 0 && (C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK) {
-			break
-		}
-		eof = true // closed, or reset
+		eof = r != -1 // closed, or reset
 		break
 	}
 	cl.frames(mut peer)
@@ -336,6 +441,10 @@ fn (mut cl Client) read_done(mut peer Peer) {
 		cl.lost_front(mut peer, .too_big, .closed)
 		return
 	}
+	if peer.fd >= 0 && peer.state == .open && peer.nwait == 0 && peer.worn() {
+		cl.lost(mut peer, .closed) // nothing waits on it: a new connection takes the next query
+		return
+	}
 	if peer.fd >= 0 && peer.qstart > 0 && peer.rbuf.cap > shrink_rbuf_above {
 		cl.flag(mut peer)
 	}
@@ -391,6 +500,7 @@ fn (mut cl Client) lost(mut peer Peer, err http1.QueryError) {
 fn (mut cl Client) lost_front(mut peer Peer, first http1.QueryError, rest http1.QueryError) {
 	if peer.fd >= 0 {
 		cl.io.unwatch(peer.fd)
+		peer.tls_end()
 		C.close(peer.fd)
 		cl.by_fd[peer.fd] = unsafe { nil }
 		peer.fd = -1

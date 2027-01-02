@@ -19,7 +19,7 @@ mut:
 	total         int
 	overhead      int // size lines and CRLFs of the chunks so far
 	in_trailers   bool
-	trailer_bytes int
+	trailer_bytes i32 // at most max_chunk_trailer_bytes
 }
 
 pub fn ChunkScan.new(body_start int) ChunkScan {
@@ -120,10 +120,10 @@ pub fn scan_chunked(buf []u8, mut st ChunkScan, max_body int) !bool {
 		if i == start + 2 {
 			return true
 		}
-		st.trailer_bytes += i - start
-		if st.trailer_bytes > max_chunk_trailer_bytes {
+		if i - start > max_chunk_trailer_bytes - int(st.trailer_bytes) {
 			return refuse(431, 'chunk trailers too large')
 		}
+		st.trailer_bytes += i32(i - start)
 		mut colon := start
 		for colon < i - 2 && buf[colon] != `:` {
 			colon++

@@ -64,11 +64,12 @@ static void viltrum_tls_policy(mbedtls_ssl_config *conf, mbedtls_ctr_drbg_contex
 	mbedtls_ssl_conf_renegotiation(conf, MBEDTLS_SSL_RENEGOTIATION_DISABLED);
 }
 
-// viltrum_tls_client_conf applies the client policy (Ctx.fetch to an https upstream): the
-// server's certificate must chain to ca and name the host the session was given
-// (mbedtls_ssl_set_hostname), or the handshake fails.
+// viltrum_tls_client_conf applies the client policy (Ctx.fetch to an https upstream, a
+// database over TLS): the server's certificate must chain to ca and name the host the
+// session was given (mbedtls_ssl_set_hostname), or the handshake fails. http offers
+// http/1.1 in ALPN.
 static int viltrum_tls_client_conf(mbedtls_ssl_config *conf, mbedtls_x509_crt *ca,
-		mbedtls_ctr_drbg_context *drbg) {
+		mbedtls_ctr_drbg_context *drbg, int http) {
 	int ret = mbedtls_ssl_config_defaults(conf, MBEDTLS_SSL_IS_CLIENT,
 		MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
 	if (ret != 0) {
@@ -80,7 +81,7 @@ static int viltrum_tls_client_conf(mbedtls_ssl_config *conf, mbedtls_x509_crt *c
 #if defined(MBEDTLS_SSL_SESSION_TICKETS)
 	mbedtls_ssl_conf_session_tickets(conf, MBEDTLS_SSL_SESSION_TICKETS_DISABLED);
 #endif
-	return mbedtls_ssl_conf_alpn_protocols(conf, viltrum_tls_alpn);
+	return http ? mbedtls_ssl_conf_alpn_protocols(conf, viltrum_tls_alpn) : 0;
 }
 
 // viltrum_tls_why writes why a client's handshake failed into buf: what is wrong with the
@@ -131,7 +132,7 @@ static int viltrum_tls_conf(mbedtls_ssl_config *conf, int (*cert_cb)(mbedtls_ssl
 // into one per batch of records. drained means the last recv came back short, so the
 // socket is empty until epoll says otherwise (level-triggered, so it will): no
 // EAGAIN syscall to find that out. fd points at the Conn's V int, fd_size bytes wide
-// (4 on V 0.5.2, 8 on V master's 64-bit int).
+// (8, or 4 on a 32-bit target).
 // exact turns the read-ahead off: each recv takes no more than mbedtls asks for, so
 // whatever the client sends behind its Finished stays in the socket for kTLS.
 typedef struct {

@@ -135,13 +135,13 @@ pub mut:
 	path            Span // len 0 means "/" (absolute-form target without a path)
 	query           Span
 	minor           int // the x of HTTP/1.x
-	fields          [max_fields]Field
 	nfields         int
+	content_length  int = -1
 	keep_alive      bool
 	host_seen       bool
 	chunked         bool
-	content_length  int = -1
 	expect_continue bool
+	fields          [max_fields]Field // last: a request touches only its first few
 }
 
 @[direct_array_access]

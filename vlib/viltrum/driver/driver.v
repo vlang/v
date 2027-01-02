@@ -15,7 +15,7 @@ pub:
 	serial u32 // Pending.serial at park time, to kill timer vs resume race
 }
 
-pub enum ResumedErr {
+pub enum ResumedErr as u8 {
 	none
 	timeout
 	closed

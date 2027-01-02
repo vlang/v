@@ -119,3 +119,29 @@ fn test_duplicate_routes_are_refused() {
 	idx, _ := lookup(r, .get, '/a/b')
 	assert idx == 1
 }
+
+// the table of static routes grows, and tells methods and near misses apart
+fn test_many_static_routes() {
+	mut r := &Router{}
+	mut want := map[string]int{}
+	for i in 0 .. 200 {
+		for method in [http1.Method.get, .post, .delete] {
+			want['${int(method)}/r${i}/x'] = r.routes.len
+			r.add(method, '/r${i}/x', chain()) or { panic(err) }
+		}
+	}
+	for i in 0 .. 200 {
+		for method in [http1.Method.get, .post, .delete] {
+			for p in ['/r${i}/x', '/r${i}/x/', '/r${i}//x'] {
+				idx, _ := lookup(r, method, p)
+				assert idx == want['${int(method)}/r${i}/x'], '${method} ${p}'
+			}
+		}
+		put, _ := lookup(r, .put, '/r${i}/x')
+		assert put == method_not_allowed
+		miss, _ := lookup(r, .get, '/r${i}/y')
+		assert miss == not_found
+	}
+	empty, _ := lookup(&Router{}, .get, '/r1/x')
+	assert empty == not_found
+}

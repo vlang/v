@@ -34,7 +34,7 @@ fn QuicKeys.from(secret []u8) ?QuicKeys {
 }
 
 // set derives k from the 32-byte traffic secret at secret, in place: a connection's
-// keys are written where they live, with no QuicKeys copy in scope to pin (gcpin_check).
+// keys are written where they live, with no QuicKeys copy.
 fn (mut k QuicKeys) set(secret &u8) bool {
 	if !aesgcm_supported {
 		return false

@@ -13,8 +13,7 @@ struct Timer {
 	gen    u32
 	stream u32
 	// the tick's http1.StreamTick, 0 for none. Kept as an integer: a function is code,
-	// which the GC never needs to see, and a pointer field would make every Timer in
-	// scope a GC scope pin under V -prod (see jsonenc.encode_into).
+	// which the GC never needs to see.
 	tick   u64
 	arg    u64
 	serial u32 // Pending.serial for an HTTP/1.1 wait; 0 for anything else

@@ -304,6 +304,9 @@ fn (mut w Worker) tls_settle(mut t TlsConn, all bool) {
 // tls_inbuf is a read-ahead for a handshake, from the write pool: its buffers are at
 // least as large.
 fn (mut w Worker) tls_inbuf() []u8 {
+	if w.wpool.n == 0 {
+		w.spare_buffers()
+	}
 	mut b := w.wpool.take(write_buf_size)
 	unsafe {
 		b.len = tls_read_ahead

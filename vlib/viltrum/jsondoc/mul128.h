@@ -17,7 +17,7 @@ static inline uint64_t viltrum_mul128(uint64_t a, uint64_t b, uint64_t *lo) {
 	return a1 * b1 + (t >> 32) + (w1 >> 32);
 #endif
 }
-// Shifts by a variable count, which V 0.5.2 wraps in a range check per use (n < 64 here).
+// Shifts by a variable count, which V wraps in a range check per use (n < 64 here).
 static inline uint64_t viltrum_jshl64(uint64_t x, int n) { return x << n; }
 static inline uint64_t viltrum_jshr64(uint64_t x, int n) { return x >> n; }
 // viltrum_f2u truncates x, which the caller keeps in [0, 2^64): V's u64(x) checks the

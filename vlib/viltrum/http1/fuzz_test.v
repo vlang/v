@@ -662,8 +662,6 @@ fn mutate(mut out []u8, mut rng wyrand.WyRandRNG) {
 			}
 		}
 		2 {
-			// a local, not inline: V 0.5.2 emits the argument twice for insert_many (data
-			// and len), so an inline rand call took data from one token and len from another
 			tok := mutation_token(mut rng, fuzz_tokens)
 			out.insert(pos, tok)
 		}

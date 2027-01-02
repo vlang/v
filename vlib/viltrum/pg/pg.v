@@ -27,6 +27,10 @@ pub:
 	max_pipeline int           = 32               // queries in flight on one connection
 	timeout      time.Duration = 10 * time.second // from the query to its whole result
 	max_result   int           = 1024 * 1024      // a query's result; past it the query answers .too_big
+	// ca_file is a PEM file with the CA certificates the server's certificate must chain to
+	// (sslmode=require, rediss://). Empty: the system's (or SSL_CERT_FILE's). Read once, at
+	// startup.
+	ca_file string
 }
 
 // Spec is a database resolved at startup (new_postgres, new_redis), the statements
@@ -42,6 +46,7 @@ pub:
 	opts     Options
 	redis    bool
 pub mut:
+	tls   &engine.ClientTls = unsafe { nil } // nil: in the clear
 	stmts []string
 	id    int = -1 // the driver App.driver registered for it: Statement.db and Redis.id
 }
@@ -55,7 +60,8 @@ pub fn factory(spec &Spec) driver.DriverFactory {
 }
 
 // new_postgres resolves a `postgres://user:password@host[:port]/database` URL once,
-// at startup: the event loop never waits on DNS.
+// at startup: the event loop never waits on DNS. sslmode=require, verify-ca and verify-full
+// all mean TLS with the server's certificate checked, its name included.
 pub fn new_postgres(url string, opts Options) !&Spec {
 	if !url.starts_with('postgres://') && !url.starts_with('postgresql://') {
 		return error('viltrum: a database URL starts with postgres:// (${url})')
@@ -65,8 +71,12 @@ pub fn new_postgres(url string, opts Options) !&Spec {
 	if who.username == '' || u.hostname() == '' {
 		return error('viltrum: a database URL is postgres://user:password@host[:port]/database')
 	}
-	if u.query().get('sslmode') or { 'disable' } !in ['disable', 'allow', 'prefer'] {
-		return error('viltrum: TLS to the database is not supported yet (${url})')
+	tls := match u.query().get('sslmode') or { 'disable' } {
+		'disable', 'allow', 'prefer' { false }
+		'require', 'verify-ca', 'verify-full' { true }
+		else {
+			return error('viltrum: a database URL has an sslmode of Postgres (disable, require, ...)')
+		}
 	}
 	port := if u.port() == '' { '5432' } else { u.port() }
 	host := if u.hostname().contains(':') { '[${u.hostname()}]' } else { u.hostname() }
@@ -78,7 +88,7 @@ pub fn new_postgres(url string, opts Options) !&Spec {
 		return error('viltrum: database ${u.hostname()}: max_conns, max_pipeline and max_result must be positive')
 	}
 	db := u.path.trim_left('/')
-	return &Spec{
+	mut spec := &Spec{
 		addr:     addrs[0]
 		host:     engine.new_host_addr('${host}:${port}', addrs[0])
 		user:     who.username
@@ -86,16 +96,26 @@ pub fn new_postgres(url string, opts Options) !&Spec {
 		database: if db == '' { who.username } else { db }
 		opts:     opts
 	}
+	spec.set_tls(u.hostname(), tls)!
+	return spec
+}
+
+// set_tls loads what the connections to host share for TLS, when it is on.
+fn (mut s Spec) set_tls(host string, on bool) ! {
+	if on {
+		s.tls = engine.new_client_tls(host, s.opts.ca_file, false)!
+	} else if s.opts.ca_file != '' {
+		return error('viltrum: ${host}: ca_file is for TLS: add sslmode=require to a postgres:// URL, or use rediss://')
+	}
 }
 
 // new_redis resolves a `redis://[[user]:password@]host[:port][/db]` URL once, at
-// startup. Each connection sends AUTH and SELECT first, when the URL asks for them.
+// startup; `rediss://` is the same over TLS. Each connection sends AUTH and SELECT first,
+// when the URL asks for them.
 pub fn new_redis(url string, opts Options) !&Spec {
-	if url.starts_with('rediss://') {
-		return error('viltrum: TLS to Redis is not supported yet (${url})')
-	}
-	if !url.starts_with('redis://') {
-		return error('viltrum: a Redis URL starts with redis:// (${url})')
+	tls := url.starts_with('rediss://')
+	if !tls && !url.starts_with('redis://') {
+		return error('viltrum: a Redis URL starts with redis:// or rediss:// (${url})')
 	}
 	u := urllib.parse(url)!
 	if u.hostname() == '' {
@@ -120,7 +140,7 @@ pub fn new_redis(url string, opts Options) !&Spec {
 		user = who.username
 		password = who.password
 	}
-	return &Spec{
+	mut spec := &Spec{
 		addr:     addrs[0]
 		host:     engine.new_host_addr('${host}:${port}', addrs[0])
 		user:     user
@@ -129,4 +149,6 @@ pub fn new_redis(url string, opts Options) !&Spec {
 		opts:     opts
 		redis:    true
 	}
+	spec.set_tls(u.hostname(), tls)!
+	return spec
 }

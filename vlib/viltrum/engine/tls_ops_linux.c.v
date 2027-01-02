@@ -1,8 +1,7 @@
 module engine
 
-// V 0.5.2 built mbedtls' objects with -flto, so -prod dropped the ones an app does not
-// use. V 0.5.3 builds them without, and every app carried all of mbedtls: 1.7 MB for one
-// that serves cleartext only. In sections of their own the linker can drop them again.
+// V builds mbedtls' objects without -flto, so every app carried all of it: 1.7 MB for one
+// that serves cleartext only. In sections of their own the linker can drop what is unused.
 $if !tinyc {
 	#flag linux -ffunction-sections
 	#flag linux -fdata-sections
@@ -35,9 +34,6 @@ struct TlsOps {
 	quic_tick   QuicTickFn  = unsafe { nil }
 }
 
-// Named, not written out in the fields: V 0.5.2 resolves an anonymous fn type in a struct
-// field under the module's short name, so with viltrum linked into ~/.vmodules (CI) it
-// called TlsConn and the others private to `engine` inside `viltrum.engine`.
 type TlsServerFn = fn (o TlsOptions, logs bool, h2 bool, index int) &TlsServer
 
 type TlsSrvFn = fn (mut s TlsServer)

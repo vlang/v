@@ -4,8 +4,7 @@ import math.bits
 
 // Rendering a Template (template_parse.v). Generated per data type at compile time,
 // as jsonenc is: fields are found by name with $for, and nothing is allocated; the
-// page goes straight into the buffer. Calls are written `_ = f()` for the reason
-// jsonenc.encode_into gives (Boehm scope pins).
+// page goes straight into the buffer.
 
 // render writes the page for data to out.
 pub fn (t &Template) render[T](mut out []u8, data T) {

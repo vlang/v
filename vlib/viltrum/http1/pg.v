@@ -230,8 +230,7 @@ pub fn (r &Queried) decode[T](mut v T) {
 	mut i := 0
 	$for field in T.fields {
 		mut x := v.$(field.name)
-		// an assignment, not a call statement: V would pin the GC around one (gcpin_check)
-		_ = r.decode_col(i, mut x)
+		r.decode_col(i, mut x)
 		v.$(field.name) = x
 		i++
 	}

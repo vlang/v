@@ -17,7 +17,9 @@ const queue_keep_bytes = 64 * 1024
 const slot_mask = u64(0xffff_ffff_ffff) // Client.tag sits above it
 
 enum State {
-	connecting // TCP connect in progress; the StartupMessage waits in wbuf
+	connecting // TCP connect in progress
+	asking     // TLS to a Postgres: the SSLRequest is out, its answer is one byte
+	handshake  // TLS
 	login      // authenticating, until the server's first ReadyForQuery
 	open       // statements prepared (or being prepared): takes queries
 	closed     // out of the pool; kept for the next connection (Client.free)
@@ -63,7 +65,8 @@ mut:
 	nwait       int
 	out_armed   bool
 	flagged     bool // in Client.ready
-	deadline_ms i64  // the login's, until the connection is open
+	tls         &engine.PeerTls = unsafe { nil } // from the handshake to close
+	deadline_ms i64 // the login's, until the connection is open
 	// SCRAM-SHA-256, while logging in (login.v)
 	bare   string
 	auth   string
@@ -199,7 +202,7 @@ fn (cl &Client) pick() &Peer {
 	mut best := unsafe { &Peer(nil) }
 	for i in 0 .. cl.peers.len {
 		peer := cl.peers[i]
-		if peer.state == .open && peer.nwait < cl.spec.opts.max_pipeline
+		if peer.state == .open && peer.nwait < cl.spec.opts.max_pipeline && !peer.worn()
 			&& (isnil(best) || peer.nwait < best.nwait) {
 			best = cl.peers[i]
 		}
@@ -223,11 +226,13 @@ fn (mut cl Client) open() {
 	}
 	peer.state = .connecting
 	peer.deadline_ms = mono_ms() + cl.spec.opts.timeout.milliseconds()
-	if !cl.spec.redis {
-		pg_put_startup(mut peer.wbuf, cl.spec)
-	}
 	cl.peers << peer // cold: grows to max_conns once
 	cl.flag(mut peer)
+}
+
+// worn is whether peer's TLS session should take no more queries (engine.PeerTls.worn).
+fn (peer &Peer) worn() bool {
+	return !isnil(peer.tls) && peer.tls.worn()
 }
 
 // flag puts peer in the list tick connects, writes or frees, and asks for that tick.
@@ -253,7 +258,7 @@ fn (mut peer Peer) pop() Wait {
 
 // fill moves queued queries onto peer while it has room.
 fn (mut cl Client) fill(mut peer Peer) {
-	for cl.queued() > 0 && peer.nwait < cl.spec.opts.max_pipeline {
+	for cl.queued() > 0 && peer.nwait < cl.spec.opts.max_pipeline && !peer.worn() {
 		it := cl.items[cl.qhead]
 		cl.qhead++
 		http1.put(mut peer.wbuf, unsafe { &u8(cl.q.data) + it.off }, it.len)

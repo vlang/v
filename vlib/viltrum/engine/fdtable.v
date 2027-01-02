@@ -11,7 +11,7 @@ const fd_table_min = 16 // slots, a power of two
 // pooled Conns it points to do not either.
 struct FdTable {
 mut:
-	keys  []int   = []int{len: fd_table_min, init: -1}               // the fd in each slot, -1 when the slot is empty
+	keys  []i32   = []i32{len: fd_table_min, init: -1}               // the fd in each slot, -1 when the slot is empty
 	vals  []&Conn = []&Conn{len: fd_table_min, init: unsafe { nil }} // its connection, or nil
 	n     int // fds in the table
 	shift u32 = 28 // 32 - log2(keys.len): the hash's top bits pick the slot
@@ -46,7 +46,7 @@ fn (mut t FdTable) set(fd int, c &Conn) {
 	for t.keys[i] >= 0 {
 		i = (i + 1) & mask
 	}
-	t.keys[i] = fd
+	t.keys[i] = i32(fd)
 	t.vals[i] = unsafe { c }
 	t.n++
 }
@@ -87,7 +87,7 @@ fn (mut t FdTable) grow() {
 	keys := t.keys
 	vals := t.vals
 	size := keys.len * 2
-	t.keys = []int{len: size, init: -1}
+	t.keys = []i32{len: size, init: -1}
 	t.vals = []&Conn{len: size, init: unsafe { nil }}
 	t.n = 0
 	t.shift--

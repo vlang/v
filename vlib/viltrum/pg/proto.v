@@ -52,6 +52,13 @@ fn pg_put_cstr(mut b []u8, s string) {
 	b << 0
 }
 
+// pg_put_ssl_request asks for TLS: a length and a code in place of a protocol version. The
+// server answers one byte, S for yes.
+fn pg_put_ssl_request(mut b []u8) {
+	pg_put32(mut b, 8)
+	pg_put32(mut b, 80877103)
+}
+
 fn pg_put_startup(mut b []u8, s &Spec) {
 	at := b.len
 	pg_put32(mut b, 0)
