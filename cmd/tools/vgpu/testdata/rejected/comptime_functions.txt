@@ -1,0 +1,41 @@
+struct Counter {
+mut:
+	n int
+}
+
+fn (mut c Counter) add(y int) {
+	c.n += y
+}
+
+fn add_to(mut c Counter) {
+	c.n++
+}
+
+fn apply(f fn (int) int) int {
+	return f(1)
+}
+
+fn by_value(f fn (Counter)) {
+	f(Counter{})
+}
+
+fn main() {
+	BODY
+}
+---
+a := 1; f := fn () int { return a }; println(f())
+f := fn [missing] () int { return 1 }; println(f())
+a := 1; f := fn [mut a] () { a++ }; f()
+mut a := 1; f := fn [a] () { a = 2 }; f()
+a := 1; f := fn [a] () { a++ }; f()
+println(apply(fn (x string) int { return 1 }))
+println(apply(fn (x int) string { return '' }))
+println(apply(fn (x int, y int) int { return 1 }))
+println(apply(fn (x int) !int { return 1 }))
+by_value(fn (mut c Counter) { c.n = 1 })
+f := fn (x int) int { if x > 1 { return 1 } }; println(f(2))
+mut c := Counter{}; t := spawn c.add(1); t.wait()
+mut c := Counter{}; t := spawn add_to(mut c); t.wait()
+t := spawn missing(1); t.wait()
+t := spawn apply; t.wait()
+mut f := fn (x int) int { return x }; f = fn (x string) int { return 1 }; println(f(1))

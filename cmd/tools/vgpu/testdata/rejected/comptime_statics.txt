@@ -1,0 +1,13 @@
+@[unsafe]
+fn count() int {
+	BODY
+	return 1
+}
+
+fn main() {
+	println(unsafe { count() })
+}
+---
+mut static n := 1; n = 'a'
+mut static n := 1; mut static n := 2
+mut static n := missing

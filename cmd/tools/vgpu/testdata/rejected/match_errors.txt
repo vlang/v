@@ -1,0 +1,19 @@
+struct Eof { Error }
+struct Detail { Error line int }
+struct Small { n int }
+fn read(n int) !int { if n == 1 { return Eof{} } return Detail{ line: n } }
+fn main() {
+	b := read(3) or { 1 } == 2
+	read(2) or {
+		BODY
+	}
+}
+---
+println(err is Small)
+println(err.line)
+if err is Detail { println(err.text) }
+if err is Detail || b { println(err.line) }
+if err !is Detail { println(err.line) }
+if err is Eof { println(err.line) }
+if err is Detail { read(1) or { println(err.line) } }
+println(err is Missing)

@@ -145,8 +145,10 @@ int vg_load_module(unsigned start, unsigned length, unsigned module_id) {
         // Mirror the bootstrap reader's zero-length import of the builtin module.
         if (!length && module_id == source.length + 1) {
             offsets.length -= 4;
-            for (NSString *file in @[@"vlib/builtin/rune_map.v", @"cmd/tools/vgpu/builtin/case.v",
-                                     @"cmd/tools/vgpu/builtin/number.v", @"cmd/tools/vgpu/builtin/string.v"]) {
+            for (NSString *file in @[@"vlib/builtin/rune_map.v", @"cmd/tools/vgpu/builtin/case.v", @"cmd/tools/vgpu/builtin/channel.v",
+                                     @"cmd/tools/vgpu/builtin/format.v",
+                                     @"cmd/tools/vgpu/builtin/number.v", @"cmd/tools/vgpu/builtin/string.v",
+                                     @"cmd/tools/vgpu/builtin/support.v"]) {
                 if (!append_file(file)) return 0;
                 [modules appendBytes:&module_id length:4];
             }
@@ -317,6 +319,32 @@ void vg_report(unsigned pos, const char *message) {
     }
 }
 
+// Compile the C support files that no toolchain has built yet. Returns the objects to link.
+static NSArray *native_objects(NSString *dir, NSString *object, NSArray *inputs) {
+    NSFileManager *fs = NSFileManager.defaultManager;
+    BOOL missing = NO;
+    for (NSString *input in inputs) missing |= [input hasSuffix:@".o"] && ![fs fileExistsAtPath:input];
+    if (!missing) return inputs;
+    NSString *root = fs.currentDirectoryPath;
+    NSTask *task = [NSTask new];
+    task.launchPath = @"/bin/sh";
+    NSMutableArray *args = [@[[root stringByAppendingPathComponent:@"cmd/tools/vgpu/standalone/native.sh"],
+                              root, dir, object] mutableCopy];
+    [args addObjectsFromArray:inputs];
+    task.arguments = args;
+    NSPipe *pipe = [NSPipe pipe];
+    task.standardOutput = pipe;
+    // Without the script, the linker reports the missing objects.
+    if (![fs fileExistsAtPath:args[0]]) return inputs;
+    if (![task launchAndReturnError:NULL]) return nil;
+    NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
+    [task waitUntilExit];
+    if (task.terminationStatus) return nil;
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return [[text stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]
+            componentsSeparatedByString:@"\n"];
+}
+
 // Use the system linker directly. The compiler never needs a V executable
 // or Clang to run another self build.
 static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *inputs, NSData *object) {
@@ -335,6 +363,8 @@ static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *
                       stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSMutableArray *args = [@[@"ld", @"-arch", @"arm64", @"-platform_version", @"macos",
                               @"11.0", @"11.0", @"-syslibroot", root, @"-o", output, obj, @"-lSystem"] mutableCopy];
+    inputs = native_objects(dir, obj, inputs);
+    if (!inputs) return NO;
     [args addObjectsFromArray:inputs];
     if (rebuild) {
         NSString *rt = [dir stringByAppendingPathComponent:@"runtime.o"];
@@ -378,7 +408,7 @@ int vg_finish(int index, int rebuild) {
             NSString *name = [[NSString alloc] initWithBytes:(const char *)source.bytes + start
                                                       length:end-start encoding:NSASCIIStringEncoding];
             if (!name.length) return 1;
-            // C dependencies must already have been built by the native toolchain.
+            // native_objects() builds missing objects from the source beside them.
             if ([name hasSuffix:@".c"] || [name hasSuffix:@".h"])
                 name = [name.stringByDeletingPathExtension stringByAppendingPathExtension:@"o"];
             [inputs addObject:[fs.currentDirectoryPath stringByAppendingPathComponent:name]];

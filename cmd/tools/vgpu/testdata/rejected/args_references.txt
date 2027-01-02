@@ -1,0 +1,28 @@
+struct P { mut: x int }
+struct T { mut: p P }
+struct O { mut: x int }
+fn by_ref(p &P) int { return p.x }
+fn by_value(p P) int { return p.x }
+fn grow(mut p P) { p.x++ }
+fn make() P { return P{} }
+fn main() {
+	mut l := P{}
+	u := T{}
+	mut numbers := [1, 2]
+	mut fixed := [2]int{}
+	o := O{}
+	BODY
+}
+---
+println(by_ref(&make()))
+println(by_ref(*l))
+println(by_ref(o))
+println(by_ref(&o))
+println(by_value(&l))
+println(by_value(&o))
+println(by_ref(mut l))
+grow(l)
+grow(mut o)
+mut p := &u\ngrow(mut p)
+p := &numbers[1]\nprintln(*p)
+p := &fixed[1]\nprintln(*p)

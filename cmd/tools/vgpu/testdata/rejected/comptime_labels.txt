@@ -1,0 +1,10 @@
+fn main() {
+	mut n := 0
+	BODY
+	println(n)
+}
+---
+for i in 0 .. 3 { if i == 1 { break other } }
+a: for i in 0 .. 3 { a: for j in 0 .. 2 { break a } }
+a: for i in 0 .. 3 { n++ }; for j in 0 .. 2 { break a }
+if n == 0 { goto other }
