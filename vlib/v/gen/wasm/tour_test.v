@@ -1508,3 +1508,19 @@ fn main() {
 		assert !text.contains(name), name
 	}
 }
+
+// The allocator has no alignment beyond 16 bytes, so `C.aligned_alloc` is refused.
+fn test_tour_aligned_alloc_is_refused() {
+	tour_compile('aligned_alloc', '
+fn C.aligned_alloc(alignment usize, size usize) voidptr
+
+fn main() {
+	p := unsafe { C.aligned_alloc(64, 64) }
+	println(u64(p) % 64)
+}
+') or {
+		assert err.msg().contains('unsupported external function `C.aligned_alloc`'), err.msg()
+		return
+	}
+	assert false, 'the wasm build accepted C.aligned_alloc'
+}

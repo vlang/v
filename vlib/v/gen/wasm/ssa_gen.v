@@ -1558,7 +1558,7 @@ fn (g &SSAGen) intrinsic_name(value ssa.Value) ?string {
 	}
 	name := g.function_name(value).trim_string_left('C.')
 	if name in ['write', 'malloc', 'calloc', 'realloc', 'memcmp', 'free', 'memcpy', 'memmove',
-		'memset', 'exit', 'abort', 'strlen', 'aligned_alloc'] {
+		'memset', 'exit', 'abort', 'strlen'] {
 		return name
 	}
 	return none
@@ -1822,17 +1822,6 @@ fn (mut g SSAGen) emit_intrinsic(id int, instr ssa.Instruction, name string) ! {
 			g.cur.call(g.free_index)
 			g.cur.end()
 			g.cur.local_get(new_l)
-			g.result(id)
-		}
-		'aligned_alloc' {
-			// aligned_alloc(alignment, size): wasm linear memory needs no
-			// alignment guarantee (all access is unaligned-safe), so it is
-			// the plain allocator over the size argument. The alignment
-			// argument is still consumed so the stack stays balanced.
-			g.intrinsic_arg(ops[1])!
-			g.cur.drop()
-			g.intrinsic_arg(ops[2])!
-			g.cur.call(g.alloc_index)
 			g.result(id)
 		}
 		'memcmp' {
