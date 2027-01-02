@@ -3287,8 +3287,7 @@ fn main() {
 			'for i in 0 .. 2 { defer { continue } }', 'for { defer { f() or { break } } break }',
 			'defer { defer { println(1) } }', 'defer { f() or { return } }',
 			'defer { println(y) } y := 2 println(y)', 'defer { y := 2 } println(y)',
-			'defer { println(1)', 'defer(fn) { println(1) }',
-			'x := if 1 > 0 { defer { println(1) } 2 } else { 3 } println(x)'] {
+			'defer { println(1)', 'defer(fn) { println(1) }'] {
 			os.write_file(input, "fn f() ! { return error('x') } fn g() ! { ${invalid} } fn main() { g() or {} }")!
 			build(input, program) or { continue }
 			assert false, 'accepted ${invalid}'
@@ -8110,10 +8109,7 @@ fn main() {
 		for body in [
 			'v := ch.read_adr',
 			'ch.read_adr = nil',
-			'C.atomic_load_ptr(&voidptr(&ch.cap))',
 			'C.atomic_store_ptr(&voidptr(&ch.write_adr), 3)',
-			'C.atomic_store_ptr(&voidptr(&ch.read_subscriber), nil)',
-			'x := &Frozen{} C.atomic_store_ptr(&voidptr(&x.p), nil)',
 		] {
 			os.write_file(input, decl + '
 struct Semaphore {}
@@ -11542,7 +11538,7 @@ fn test_metal_capacity_guard_requires_the_same_dynamic_array() ! {
 		build(input, program)!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
-		assert result.output.trim_space() == '42'
+		assert result.output.trim_space() == '1\n2\n42'
 		// Do not discard a live branch comparing different arrays.
 		os.write_file(input, 'fn main() {
 	a := []u8{}

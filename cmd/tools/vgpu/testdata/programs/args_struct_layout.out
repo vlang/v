@@ -1,0 +1,100 @@
+12
+16
+Mid{
+    on: false
+    s: Small{
+        a: 255
+        b: 65535
+        c: 7
+        d: -5
+    }
+    name: 'n4'
+    f: 0.0
+    list: [4, 4]
+    arr: [0, 0, 0]
+}
+Small{
+    a: 0
+    b: 65535
+    c: 7
+    d: -7
+}
+65535
+65535
+[0, 0, 0]
+[0, -4, 0]
+false
+true
+Mid{
+    on: false
+    s: Small{
+        a: 9
+        b: 2
+        c: 3
+        d: 4
+    }
+    name: 'n4'
+    f: 0.0
+    list: [4, 4]
+    arr: [0, 0, 0]
+}
+18
+65535
+77
+-1
+Small{
+    a: 42
+    b: 2
+    c: 3
+    d: -1
+}
+Small{
+    a: 43
+    b: 2
+    c: 3
+    d: -1
+}
+43
+Small{
+    a: 43
+    b: 1
+    c: 3
+    d: -1
+}
+Base{
+    id: 5
+    flag: false
+}
+Small{
+    a: 43
+    b: 1
+    c: 3
+    d: -1
+}
+Tail{
+    k: b
+    o: Option(3)
+    e: E{}
+    m: {'a': Small{
+        a: 0
+        b: 1
+        c: 3
+        d: -1
+    }}
+    g: 1.5
+}
+false
+Small{
+    a: 43
+    b: 1
+    c: 3
+    d: -1
+}
+Small{
+    a: 0
+    b: 0
+    c: 0
+    d: 0
+}
+8
+[0, 8]

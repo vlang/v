@@ -1,0 +1,12 @@
+const bits = 9
+const shifted = 1 << bits
+fn take(n uint) int { return int(n) }
+fn main() {
+	n := 3
+	BODY
+}
+---
+println(take(shifted * n))
+println(take(n))
+mut p := c'a' p = 'b'
+x := c

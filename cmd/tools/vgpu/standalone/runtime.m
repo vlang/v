@@ -150,6 +150,7 @@ int vg_load_module(unsigned start, unsigned length, unsigned module_id) {
                                      @"cmd/tools/vgpu/builtin/channel.v",
                                      @"cmd/tools/vgpu/builtin/equal.v",
                                      @"cmd/tools/vgpu/builtin/format.v",
+                                     @"cmd/tools/vgpu/builtin/map.v",
                                      @"cmd/tools/vgpu/builtin/number.v",
                                      @"cmd/tools/vgpu/builtin/parts.v",
                                      @"cmd/tools/vgpu/builtin/string.v",

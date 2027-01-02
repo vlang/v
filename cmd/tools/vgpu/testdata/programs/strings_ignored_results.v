@@ -92,4 +92,11 @@ fn main() {
 	println(passes(1, 0) or { '-' })
 	println(passes(0, 2) or { '-' })
 	println(passes(0, 0) or { '-' })
+	fails() or {
+		unsafe { err.free() }
+	}
+	fails() or {
+		unsafe { err.free() }
+		println('freed')
+	}
 }
