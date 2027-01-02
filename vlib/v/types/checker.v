@@ -1508,6 +1508,7 @@ pub mut:
 	cur_fn_shared_binding_owners            map[string]ScopeBindingOwner
 	cur_comptime_variant_loop_vars          []string
 	comptime_attr_narrow_state              &ComptimeAttributeNarrowState = unsafe { nil }
+	comptime_reflected_locals               map[string]ComptimeReflectedLocal
 	expr_type_values                        []&Type // node_id -> complex/contextual resolved type
 	expr_type_set                           []bool
 	lexical_smartcast_misses                []bool
@@ -2082,6 +2083,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		method_values_by_fn:                   tc.method_values_by_fn
 		cur_comptime_variant_loop_vars:        tc.cur_comptime_variant_loop_vars
 		comptime_attr_narrow_state:            tc.comptime_attr_narrow_state
+		comptime_reflected_locals:             map[string]ComptimeReflectedLocal{}
 		expr_type_values:                      tc.expr_type_values
 		expr_type_set:                         tc.expr_type_set
 		lexical_smartcast_misses:              tc.lexical_smartcast_misses
@@ -23239,6 +23241,12 @@ struct ComptimeAttributeNarrowState {
 	names []string
 }
 
+struct ComptimeReflectedLocal {
+	loop_var string
+	kind     string
+	types    []u32
+}
+
 struct ComptimeStaticAttributeCondNarrowing {
 	decided bool
 	value   bool
@@ -23350,6 +23358,10 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 	}
 	defer {
 		tc.comptime_attr_narrow_state = saved_attribute_state
+	}
+	saved_reflected_locals := tc.clone_comptime_reflected_locals()
+	defer {
+		tc.comptime_reflected_locals = saved_reflected_locals
 	}
 	defer {
 		tc.pop_scope()
@@ -24599,9 +24611,11 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 	if node.kind == .block {
 		// Locals registered while walking this block (declarations whose RHS
 		// references the loop var) must not leak past it.
+		saved_reflected_locals := tc.clone_comptime_reflected_locals()
 		tc.push_scope()
 		tc.check_comptime_static_statements(node, 0, var_name, loop_kind, field_cases, value_cases)
 		tc.pop_scope()
+		tc.comptime_reflected_locals = saved_reflected_locals
 		return
 	}
 	if node.kind == .comptime_for {
@@ -24661,7 +24675,8 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 		// The enclosing loop substitutes its metadata before the expanded body is checked.
 		return
 	}
-	if node.kind == .comptime_if && comptime_text_references_var(node.value, var_name) {
+	if node.kind == .comptime_if && (comptime_text_references_var(node.value, var_name)
+		|| tc.comptime_cond_references_reflected_local(node.value, var_name)) {
 		if loop_kind in ['methods', 'params', 'attributes'] {
 			tc.check_comptime_static_deferred_metadata_if(node, var_name, loop_kind, field_cases, value_cases)
 			return
@@ -24673,6 +24688,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 		&& tc.comptime_subtree_references_var(id, var_name) {
 		tc.check_children_for_global_shadowing(&node)
 		tc.record_deferred_comptime_field_errors(id, var_name)
+		tc.check_comptime_static_expr_type_tests(id, var_name, loop_kind, field_cases, value_cases)
 		return
 	}
 	if loop_kind == 'fields' && tc.check_comptime_static_field_selectors(id, var_name, field_cases) {
@@ -24690,6 +24706,9 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			tc.check_node(id)
 		}
 		tc.comptime_static_depth--
+		if node.kind == .decl_assign && tc.comptime_reflected_locals.len > 0 {
+			tc.sync_comptime_reflected_local_decls(node)
+		}
 		return
 	}
 	if node.kind == .for_stmt {
@@ -24715,6 +24734,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 		if header < 3 || node.children_count < 3 {
 			return
 		}
+		tc.check_comptime_static_expr_type_tests(tc.a.child(&node, 2), var_name, loop_kind, field_cases, value_cases)
 		tc.push_scope()
 		key_id := tc.a.child(&node, 0)
 		val_id := tc.a.child(&node, 1)
@@ -24773,6 +24793,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 		mut subject_type := Type(Unknown{})
 		if node.children_count > 0 {
 			subject_id := tc.a.child(&node, 0)
+			tc.check_comptime_static_expr_type_tests(subject_id, var_name, loop_kind, field_cases, value_cases)
 			subject_key = tc.expr_key(subject_id)
 			subject_type = unalias_and_unwrap_pointer_type(tc.resolve_type(subject_id))
 		}
@@ -24781,6 +24802,9 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			body_start := if branch.value == 'else' { 0 } else { branch.value.int() }
 			if body_start < 0 || body_start > branch.children_count {
 				continue
+			}
+			for cond_i in 0 .. body_start {
+				tc.check_comptime_static_expr_type_tests(tc.a.child(branch, cond_i), var_name, loop_kind, field_cases, value_cases)
 			}
 			saved_smartcasts := clone_smartcasts(tc.smartcasts)
 			tc.apply_match_branch_context_smartcasts(subject_key, subject_type, *branch)
@@ -24812,6 +24836,9 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 		return
 	}
 	if node.kind in [.assign, .selector_assign, .index_assign] {
+		if node.children_count >= 2 {
+			tc.check_comptime_static_expr_type_tests(tc.a.child(&node, 1), var_name, loop_kind, field_cases, value_cases)
+		}
 		tc.check_children_for_global_shadowing(&node)
 		tc.resolve_comptime_static_method_values(id, var_name)
 		tc.check_comptime_static_assignment(node, var_name, field_cases)
@@ -24834,10 +24861,11 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			rhs_id := tc.a.child(&node, i + 1)
 			// The initializer itself is not semantically checked when it depends on
 			// reflection metadata, but nested source bindings still need diagnostics.
+			tc.check_comptime_static_expr_type_tests(rhs_id, var_name, loop_kind, field_cases, value_cases)
 			tc.check_generic_body_node_global_shadowing(rhs_id)
 			tc.resolve_comptime_static_method_values(rhs_id, var_name)
 			lhs_id := tc.a.child(&node, i)
-			_ := tc.binding_ident(lhs_id) or { continue }
+			lhs_ident := tc.binding_ident(lhs_id) or { continue }
 			rhs_typ := tc.comptime_static_method_call_return_type(rhs_id, var_name, loop_kind, value_cases) or { tc.resolve_type(rhs_id) }
 			typ := if rhs_typ is Unknown {
 				tc.comptime_static_reflected_field_expr_type(rhs_id, var_name, field_cases) or {
@@ -24854,11 +24882,41 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 				tc.record_error_at(.assignment_mismatch, 'cannot copy map: call `move` or `clone` method (or use a reference)', rhs_id, pos)
 			}
 			tc.insert_decl_lhs(lhs_id, typ, tc.decl_lhs_is_mut(node, lhs_id))
+			if unwrap_pointer(typ) is Unknown {
+				if loop_kind == 'fields' {
+					if candidate_types := tc.comptime_static_reflected_field_candidate_types(rhs_id, var_name, field_cases) {
+						tc.comptime_reflected_locals[lhs_ident.value] = ComptimeReflectedLocal{
+							loop_var: var_name
+							kind:     'field'
+							types:    candidate_types
+						}
+					} else {
+						tc.comptime_reflected_locals.delete(lhs_ident.value)
+					}
+				} else if loop_kind == 'methods' && value_cases.known && value_cases.cases.len > 0
+					&& tc.comptime_static_is_method_var_call_expr(rhs_id, var_name) {
+					candidate_types := comptime_static_method_return_candidate_types(value_cases)
+					if candidate_types.len > 0 {
+						tc.comptime_reflected_locals[lhs_ident.value] = ComptimeReflectedLocal{
+							loop_var: var_name
+							kind:     'method_return'
+							types:    candidate_types
+						}
+					} else {
+						tc.comptime_reflected_locals.delete(lhs_ident.value)
+					}
+				} else {
+					tc.comptime_reflected_locals.delete(lhs_ident.value)
+				}
+			} else {
+				tc.comptime_reflected_locals.delete(lhs_ident.value)
+			}
 		}
 		return
 	}
 	// Reflection-dependent nodes without dedicated semantic handling are still
 	// unrolled later, so inspect all source bindings they contain.
+	tc.check_comptime_static_expr_type_tests(id, var_name, loop_kind, field_cases, value_cases)
 	tc.check_generic_body_node_global_shadowing(id)
 	tc.resolve_comptime_static_method_values(id, var_name)
 }
@@ -25215,6 +25273,7 @@ fn (mut tc TypeChecker) check_comptime_static_deferred_metadata_if(node flat.Nod
 	}
 	mut then_cases := []ComptimeStaticValueCase{}
 	mut else_cases := []ComptimeStaticValueCase{}
+	mut undecided := false
 	for item in value_cases.cases {
 		narrowing := if loop_kind == 'attributes' {
 			tc.comptime_static_attribute_cond_narrowing(node.value, var_name, item)
@@ -25229,10 +25288,13 @@ fn (mut tc TypeChecker) check_comptime_static_deferred_metadata_if(node flat.Nod
 		} else {
 			item
 		}
-		cond := if narrowing.decided {
+		mut cond := if narrowing.decided {
 			narrowing.value.str()
 		} else {
 			tc.comptime_static_subst_deferred_cond(node.value, var_name, loop_kind, condition_item)
+		}
+		if loop_kind == 'methods' && tc.comptime_reflected_locals.len > 0 {
+			cond = tc.comptime_subst_reflected_local_cond(cond, var_name, 'method_return', comptime_static_deferred_type(item.return_type))
 		}
 		then_item := ComptimeStaticValueCase{
 			...item
@@ -25245,11 +25307,13 @@ fn (mut tc TypeChecker) check_comptime_static_deferred_metadata_if(node flat.Nod
 				|| (narrowing.else_branch && item.attr_schema_id != 0)
 		}
 		if comptime_text_references_var(cond, var_name) {
+			undecided = true
 			then_cases << then_item
 			else_cases << else_item
 			continue
 		}
 		taken := tc.comptime_static_eval_field_cond(cond) or {
+			undecided = true
 			then_cases << then_item
 			else_cases << else_item
 			continue
@@ -25262,25 +25326,39 @@ fn (mut tc TypeChecker) check_comptime_static_deferred_metadata_if(node flat.Nod
 	}
 	if then_cases.len > 0 && node.children_count > 0 {
 		saved := tc.comptime_attr_narrow_state
+		saved_reflected := tc.clone_comptime_reflected_locals()
 		if loop_kind == 'attributes' {
 			tc.comptime_attr_narrow_state = &ComptimeAttributeNarrowState{ names: tc.comptime_attribute_branch_schemas(node.value, var_name, tc.comptime_attribute_narrowing_names(), true) }
+		} else if loop_kind == 'methods' && tc.comptime_reflected_locals.len > 0 {
+			tc.narrow_comptime_reflected_locals(var_name, 'method_return', comptime_static_method_return_candidate_types(ComptimeStaticValueCases{
+				known: true
+				cases: then_cases
+			}), undecided)
 		}
 		tc.check_comptime_static_body(tc.a.child(&node, 0), var_name, loop_kind, field_cases, ComptimeStaticValueCases{
 			known: true
 			cases: then_cases
 		})
 		tc.comptime_attr_narrow_state = saved
+		tc.comptime_reflected_locals = saved_reflected
 	}
 	if else_cases.len > 0 && node.children_count > 1 {
 		saved := tc.comptime_attr_narrow_state
+		saved_reflected := tc.clone_comptime_reflected_locals()
 		if loop_kind == 'attributes' {
 			tc.comptime_attr_narrow_state = &ComptimeAttributeNarrowState{ names: tc.comptime_attribute_branch_schemas(node.value, var_name, tc.comptime_attribute_narrowing_names(), false) }
+		} else if loop_kind == 'methods' && tc.comptime_reflected_locals.len > 0 {
+			tc.narrow_comptime_reflected_locals(var_name, 'method_return', comptime_static_method_return_candidate_types(ComptimeStaticValueCases{
+				known: true
+				cases: else_cases
+			}), undecided)
 		}
 		tc.check_comptime_static_body(tc.a.child(&node, 1), var_name, loop_kind, field_cases, ComptimeStaticValueCases{
 			known: true
 			cases: else_cases
 		})
 		tc.comptime_attr_narrow_state = saved
+		tc.comptime_reflected_locals = saved_reflected
 	}
 }
 
@@ -25405,7 +25483,16 @@ fn (tc &TypeChecker) comptime_static_method_call_return_type(id flat.NodeId, var
 		|| !tc.valid_node_id(id) {
 		return none
 	}
-	if !tc.comptime_static_is_method_var_call(*tc.a.node(id), var_name) {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .paren && node.children_count > 0 {
+			cur = tc.a.child(node, 0)
+			continue
+		}
+		break
+	}
+	if !tc.comptime_static_is_method_var_call(*tc.a.node(cur), var_name) {
 		return none
 	}
 	first_source_id := value_cases.cases[0].return_type

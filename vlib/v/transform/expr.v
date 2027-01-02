@@ -2458,6 +2458,9 @@ fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 		if type_checks := t.lower_type_pattern_membership(lhs_id, rhs, is_not_in) {
 			return type_checks
 		}
+		if t.validate_specialized_in_type_list(id, node, lhs_id, rhs, is_not_in) {
+			return t.make_bool_literal(false)
+		}
 		// x in [a, b, c]  ->  x == a || x == b || x == c
 		if rhs.children_count == 0 {
 			result = t.make_bool_literal(false)
@@ -2683,6 +2686,7 @@ fn (mut t Transformer) lower_type_pattern_membership(lhs_id NodeId, rhs Node, is
 		pattern_id := t.type_pattern_name(elem_id)
 		if pattern_id == 0 { return none }
 		if !t.is_sum_type_name(sum_name_id) {
+			if is_known_type(sum_name_id) { return none }
 			pattern_sum_id := t.find_sum_type_for_variant(pattern_id)
 			if pattern_sum_id == 0 { return none }
 			sum_name_id = pattern_sum_id
@@ -2719,6 +2723,122 @@ fn (mut t Transformer) lower_type_pattern_membership(lhs_id NodeId, rhs Node, is
 	}
 	if is_not_in { return t.make_prefix(.not, t.make_paren(chain)) }
 	return chain
+}
+
+fn (t &Transformer) in_elem_is_known_type_pattern(elem_id NodeId) bool {
+	if elem_id < 0 { return false }
+	elem := t.node_value(elem_id)
+	if elem.kind == .ident {
+		name := elem.value_text()
+		if name.len == 0 || t.raw_var_type(name) != 0 || name in t.mut_param_values {
+			return false
+		}
+		if !isnil(t.tc) {
+			if name in t.tc.const_types || '${t.cur_module}.${name}' in t.tc.const_types
+				|| name in t.tc.global_names {
+				return false
+			}
+		}
+		sid := elem.source_value_id()
+		return types.is_builtin_type_name_id(sid) || t.specialized_is_pattern_known(sid)
+	}
+	if elem.kind == .selector && elem.children_count > 0 {
+		base := t.first_child_node(elem)
+		if base.kind != .ident { return false }
+		base_name := base.value_text()
+		if t.raw_var_type(base_name) != 0 || base_name == 'C' { return false }
+		if _ := t.enum_type_from_node(t.first_child(elem)) { return false }
+		pattern_id := qualified_type(base.source_value_id(), elem.source_value_id())
+		return t.specialized_is_pattern_known(pattern_id)
+	}
+	if elem.kind == .prefix && elem.op == .amp && elem.children_count == 1 {
+		return t.in_elem_is_known_type_pattern(t.first_child(elem))
+	}
+	if elem.kind in [.array_init, .map_init] && elem.children_count == 0
+		&& (elem.typ != 0 || elem.source_value_id() != 0) {
+		if !isnil(t.tc) {
+			if file := t.a.source_files[elem.pos.id] {
+				if source := t.tc.source_texts_by_file[file.name] {
+					start := if elem.pos.offset > 0 { elem.pos.offset } else { 0 }
+					end := if elem.pos.end < source.len { elem.pos.end } else { source.len }
+					if start < end && source[start..end].trim_space().ends_with('}') {
+						return false
+					}
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+fn (mut t Transformer) validate_specialized_in_type_list(id NodeId, node Node, lhs_id NodeId, rhs Node, is_not_in bool) bool {
+	if isnil(t.tc) || rhs.children_count == 0 { return false }
+	mut has_type_pattern := false
+	for i in 0 .. rhs.children_count {
+		if t.in_elem_is_known_type_pattern(t.child(rhs, i)) {
+			has_type_pattern = true
+			break
+		}
+	}
+	if !has_type_pattern { return false }
+	mut subject_type_id := u32(0)
+	if sc := t.find_smartcast_for_expr(lhs_id) {
+		subject_type_id = t.trim_pointer_type(t.smartcast_target_type(sc))
+	}
+	if !is_known_type(subject_type_id) {
+		subject_type_id = t.trim_pointer_type(t.original_expr_type(lhs_id))
+	}
+	if !is_known_type(subject_type_id) {
+		subject_type_id = t.trim_pointer_type(t.node_type(lhs_id))
+	}
+	if !is_known_type(subject_type_id) {
+		lhs := t.node_value(lhs_id)
+		if lhs.kind == .selector {
+			subject_type_id = t.trim_pointer_type(t.selector_field_type(lhs))
+		} else if lhs.kind == .ident {
+			subject_type_id = t.trim_pointer_type(t.var_type(lhs.value_text()))
+		}
+	}
+	if !is_known_type(subject_type_id)
+		|| t.type_text_has_generic_placeholder(subject_type_id, t.cur_module) {
+		return false
+	}
+	mut op := if is_not_in { '!in' } else { 'in' }
+	if !is_not_in {
+		lhs := t.node_value(lhs_id)
+		if lhs.pos.id == rhs.pos.id {
+			if file := t.a.source_files[lhs.pos.id] {
+				if source := t.tc.source_texts_by_file[file.name] {
+					start := if lhs.pos.end > 0 { lhs.pos.end } else { 0 }
+					end := if rhs.pos.offset < source.len { rhs.pos.offset } else { source.len }
+					if start < end && source[start..end].contains('!in') {
+						op = '!in'
+					}
+				}
+			}
+		}
+	}
+	if t.is_sum_type_name(subject_type_id) {
+		for i in 0 .. rhs.children_count {
+			elem_id := t.child(rhs, i)
+			if !t.in_elem_is_known_type_pattern(elem_id) { continue }
+			pattern_id := t.type_pattern_name(elem_id)
+			if pattern_id == 0 || t.sum_variant_path(subject_type_id, pattern_id).len > 0 {
+				continue
+			}
+			elem := t.node_value(elem_id)
+			if !t.tc.errors.any(it.pos == elem.pos && it.msg.contains('has no variant')) {
+				t.tc.record_transform_error(elem_id, elem.pos, '`${source_type_name(subject_type_id)}` has no variant `${source_type_name(pattern_id)}`')
+			}
+			return true
+		}
+		return false
+	}
+	if !t.tc.errors.any(it.pos == node.pos && it.msg.contains('with type list can only be used with sum types')) {
+		t.tc.record_transform_error(id, node.pos, '`${op}` with type list can only be used with sum types, not `${source_type_name(subject_type_id)}`')
+	}
+	return true
 }
 
 // type_pattern_name returns type pattern name data for Transformer.

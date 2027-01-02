@@ -1,0 +1,231 @@
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:38:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if f.typ is int` for compile-time type checks
+   36 |     _ = val
+   37 |     $for f in T.fields {
+   38 |         if f.typ is int {
+      |            ~~~~~~~~~~~~
+   39 |             println(f.name)
+   40 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:41:6: error: `in` with type list can only be used with sum types, not `int`; use `$if f.typ in [int, string]` for compile-time type checks
+   39 |             println(f.name)
+   40 |         }
+   41 |         if f.typ in [int, string] {
+      |            ~~~~~~~~~~~~~~~~~~~~~~
+   42 |             println(f.name)
+   43 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:51:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if f.typ is int` for compile-time type checks
+   49 |     mixed := Mixed{}
+   50 |     $for f in Foo.fields {
+   51 |         if f.typ is int {
+      |            ~~~~~~~~~~~~
+   52 |             println(f.name)
+   53 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:54:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if f.typ !is int` for compile-time type checks
+   52 |             println(f.name)
+   53 |         }
+   54 |         if f.typ !is int {
+      |            ~~~~~~~~~~~~~
+   55 |             println(f.name)
+   56 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:57:6: error: `in` with type list can only be used with sum types, not `int`; use `$if f.typ in [int, string]` for compile-time type checks
+   55 |             println(f.name)
+   56 |         }
+   57 |         if f.typ in [int, string] {
+      |            ~~~~~~~~~~~~~~~~~~~~~~
+   58 |             println(f.name)
+   59 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:60:6: error: `!in` with type list can only be used with sum types, not `int`; use `$if f.typ !in [int, string]` for compile-time type checks
+   58 |             println(f.name)
+   59 |         }
+   60 |         if f.typ !in [int, string] {
+      |            ~~~~~~~~~~~~~~~~~~~~~~~
+   61 |             println(f.name)
+   62 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:63:6: error: cannot compare `f.typ` with type `int`; use `$if f.typ is int` for compile-time type checks
+   61 |             println(f.name)
+   62 |         }
+   63 |         if f.typ == int {
+      |            ~~~~~~~~~~~~
+   64 |             println(f.name)
+   65 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:66:8: error: `is` can only be used with sum type or interface values, not `int`; use `$if f.typ is int` for compile-time type checks
+   64 |             println(f.name)
+   65 |         }
+   66 |         x := f.typ is int
+      |              ~~~~~~~~~~~~
+   67 |         println(x)
+   68 |         if foo.$(f.name) is int {
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:68:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if f.typ is int` for compile-time type checks
+   66 |         x := f.typ is int
+   67 |         println(x)
+   68 |         if foo.$(f.name) is int {
+      |            ~~~~~~~~~~~~~~~~~~~~
+   69 |             println(f.name)
+   70 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:72:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if v is int` for compile-time type checks
+   70 |         }
+   71 |         v := foo.$(f.name)
+   72 |         if v is int {
+      |            ~~~~~~~~
+   73 |             println(f.name)
+   74 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:75:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if v is int` for compile-time type checks
+   73 |             println(f.name)
+   74 |         }
+   75 |         if (v) is int {
+      |            ~~~~~~~~~~
+   76 |             println(f.name)
+   77 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:78:6: error: `in` with type list can only be used with sum types, not `int`; use `$if v in [int, string]` for compile-time type checks
+   76 |             println(f.name)
+   77 |         }
+   78 |         if v in [int, string] {
+      |            ~~~~~~~~~~~~~~~~~~
+   79 |             println(f.name)
+   80 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:81:6: error: `in` with type list can only be used with sum types, not `int`; use `$if v in [int, string]` for compile-time type checks
+   79 |             println(f.name)
+   80 |         }
+   81 |         if (v) in [int, string] {
+      |            ~~~~~~~~~~~~~~~~~~~~
+   82 |             println(f.name)
+   83 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:85:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if v_ptr is int` for compile-time type checks
+   83 |         }
+   84 |         v_ptr := &foo.$(f.name)
+   85 |         if v_ptr is int {
+      |            ~~~~~~~~~~~~
+   86 |             println(f.name)
+   87 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:89:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if v_ref is int` for compile-time type checks
+   87 |         }
+   88 |         v_ref := &v
+   89 |         if v_ref is int {
+      |            ~~~~~~~~~~~~
+   90 |             println(f.name)
+   91 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:92:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if v is int` for compile-time type checks
+   90 |             println(f.name)
+   91 |         }
+   92 |         if &v is int {
+      |            ~~~~~~~~~
+   93 |             println(f.name)
+   94 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:95:6: error: `in` with type list can only be used with sum types, not `int`; use `$if v in [int, string]` for compile-time type checks
+   93 |             println(f.name)
+   94 |         }
+   95 |         if &v in [int, string] {
+      |            ~~~~~~~~~~~~~~~~~~~
+   96 |             println(f.name)
+   97 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:99:7: error: `is` can only be used with sum type or interface values, not `int`; use `$if f.typ is int` for compile-time type checks
+   97 |         }
+   98 |         defer {
+   99 |             if f.typ is int {
+      |                ~~~~~~~~~~~~
+  100 |                 println(f.name)
+  101 |             }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:102:7: error: `is` can only be used with sum type or interface values, not `int`; use `$if v is int` for compile-time type checks
+  100 |                 println(f.name)
+  101 |             }
+  102 |             if v is int {
+      |                ~~~~~~~~
+  103 |                 println(f.name)
+  104 |             }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:109:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if v is int` for compile-time type checks
+  107 |     $for f in Mixed.fields {
+  108 |         v := mixed.$(f.name)
+  109 |         if v is int {
+      |            ~~~~~~~~
+  110 |             println(f.name)
+  111 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:114:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if m.return_type is int` for compile-time type checks
+  112 |     }
+  113 |     $for m in Foo.methods {
+  114 |         if m.return_type is int {
+      |            ~~~~~~~~~~~~~~~~~~~~
+  115 |             println(m.name)
+  116 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:117:6: error: `in` with type list can only be used with sum types, not `int`; use `$if m.return_type in [int, string]` for compile-time type checks
+  115 |             println(m.name)
+  116 |         }
+  117 |         if m.return_type in [int, string] {
+      |            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  118 |             println(m.name)
+  119 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:120:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if m.return_type is int` for compile-time type checks
+  118 |             println(m.name)
+  119 |         }
+  120 |         if (foo.$m()) is int {
+      |            ~~~~~~~~~~~~~~~~~
+  121 |             println(m.name)
+  122 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:123:6: error: `in` with type list can only be used with sum types, not `int`; use `$if m.return_type in [int, string]` for compile-time type checks
+  121 |             println(m.name)
+  122 |         }
+  123 |         if (foo.$m()) in [int, string] {
+      |            ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  124 |             println(m.name)
+  125 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:127:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if r is int` for compile-time type checks
+  125 |         }
+  126 |         r := foo.$m()
+  127 |         if r is int {
+      |            ~~~~~~~~
+  128 |             println(m.name)
+  129 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:131:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if r_ref is int` for compile-time type checks
+  129 |         }
+  130 |         r_ref := &r
+  131 |         if r_ref is int {
+      |            ~~~~~~~~~~~~
+  132 |             println(m.name)
+  133 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:135:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if r_paren is int` for compile-time type checks
+  133 |         }
+  134 |         r_paren := (foo.$m())
+  135 |         if r_paren is int {
+      |            ~~~~~~~~~~~~~~
+  136 |             println(m.name)
+  137 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:139:7: error: `is` can only be used with sum type or interface values, not `int`; use `$if m.return_type is int` for compile-time type checks
+  137 |         }
+  138 |         defer {
+  139 |             if m.return_type is int {
+      |                ~~~~~~~~~~~~~~~~~~~~
+  140 |                 println(m.name)
+  141 |             }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:145:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if p.typ is int` for compile-time type checks
+  143 |     }
+  144 |     $for p in sample_fn.params {
+  145 |         if p.typ is int {
+      |            ~~~~~~~~~~~~
+  146 |             println(p.name)
+  147 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:150:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if v.typ is int` for compile-time type checks
+  148 |     }
+  149 |     $for v in MySum.variants {
+  150 |         if v.typ is int {
+      |            ~~~~~~~~~~~~
+  151 |             println(v.typ)
+  152 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:155:6: error: `is` can only be used with sum type or interface values, not `i64`
+  153 |     }
+  154 |     $for val in Color.values {
+  155 |         if val.value is i64 {
+      |            ~~~~~~~~~~~~~~~~
+  156 |             println(val.name)
+  157 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:160:6: error: `is` can only be used with sum type or interface values, not `string`
+  158 |     }
+  159 |     $for s in 'a,b'.split(',') {
+  160 |         if s is string {
+      |            ~~~~~~~~~~~
+  161 |             println(s)
+  162 |         }
+vlib/v/checker/tests/comptime_for_runtime_type_test_err.vv:165:6: error: `is` can only be used with sum type or interface values, not `VAttribute`; use `$if a is Tag` for compile-time type checks
+  163 |     }
+  164 |     $for a in Foo.attributes {
+  165 |         if a is Tag {
+      |            ~~~~~~~~
+  166 |             println(a.name)
+  167 |         }
