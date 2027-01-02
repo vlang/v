@@ -8114,7 +8114,7 @@ fn (mut t Transformer) transform_const_decl(node Node) {
 				t.a.set_child_slot(cf_id, int(cf.children_start), new_val)
 			} else if val.kind in [.struct_init, .assoc, .cast_expr, .call, .array_literal,
 				.array_init, .map_init, .fn_literal, .lambda_expr, .sizeof_expr, .selector, .index,
-				.prefix, .paren] {
+				.prefix, .paren, .match_stmt] {
 				new_val := t.transform_const_expr_no_pending(val_id)
 				t.a.set_child_slot(cf_id, int(cf.children_start), new_val)
 			} else if val.kind == .infix && val.children_count >= 2 {
@@ -8313,6 +8313,8 @@ fn (t &Transformer) const_block_value(node Node) ?NodeId {
 		stmt := t.child_value(node, i)
 		if stmt.kind == .empty { continue }
 		if stmt.kind == .expr_stmt && stmt.children_count == 1 { return t.first_child(stmt) }
+		// `unsafe { match x { ... } }` ends in the `match` itself, not in an expression statement.
+		if stmt.kind == .match_stmt { return t.child(node, i) }
 		break
 	}
 	return none
