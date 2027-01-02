@@ -10009,7 +10009,7 @@ fn (mut g FlatGen) track_local_fn_value_decl(lhs flat.Node, owner types.ScopeBin
 	if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
 		return
 	}
-	if c_name := g.runtime_closure_lifted_c_name(rhs) {
+	if c_name := g.runtime_closure_lifted_c_name_in(&rhs) {
 		g.declare_local_fn_value_c_name(owner, c_name)
 	} else {
 		g.declare_local_fn_value_c_name(owner, '')
@@ -10017,11 +10017,19 @@ fn (mut g FlatGen) track_local_fn_value_decl(lhs flat.Node, owner types.ScopeBin
 }
 
 fn (g &FlatGen) runtime_closure_lifted_c_name(node flat.Node) ?string {
-	if node.kind == .ident && node.value.contains('__anon_fn_') {
-		return g.cname(node.value)
+	return g.runtime_closure_lifted_c_name_in(&node)
+}
+
+// runtime_closure_lifted_c_name_in walks the tree in place: every declaration
+// asks this about its whole initializer.
+fn (g &FlatGen) runtime_closure_lifted_c_name_in(node &flat.Node) ?string {
+	if node.kind == .ident {
+		if node.value.len >= 10 && node.value.contains('__anon_fn_') {
+			return g.cname(node.value)
+		}
 	}
 	for i in 0 .. node.children_count {
-		if c_name := g.runtime_closure_lifted_c_name(g.a.node(g.a.child(&node, i))) {
+		if c_name := g.runtime_closure_lifted_c_name_in(g.a.node(g.a.child(node, i))) {
 			return c_name
 		}
 	}
