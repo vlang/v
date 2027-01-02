@@ -7775,6 +7775,12 @@ fn markused_local_value_names_with_scratch(a &flat.FlatAst, node &flat.Node, mut
 		for i in 0 .. child.children_count {
 			next_id := a.child(child, i)
 			if int(next_id) >= 0 {
+				// About half of the nodes are leaves that the loop above ignores.
+				next := a.node(next_id)
+				if next.children_count == 0
+					&& next.kind !in [.param, .for_in_stmt, .lambda_expr] {
+					continue
+				}
 				stack.push(next_id)
 			}
 		}
