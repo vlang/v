@@ -2683,6 +2683,49 @@ fn has_prefix(s string, limit int) bool {
 }
 ```
 
+Some results of builtin string methods have known bounds: `starts_with`, `ends_with` and
+`contains` return true only if the string is long enough, and all of a text that `index`,
+`last_index` or `index_after` finds is inside of the string. So the slices below need no
+other checks.
+
+```v shared
+module properties
+
+fn after_comment(line string) string {
+	at := line.index('*/') or { return line }
+	return line[at + 2..]
+}
+
+fn without_prefix(line string) string {
+	return if line.starts_with('module ') { line[7..] } else { line }
+}
+```
+
+An abstract call can write what its references and arrays point to, except if the function
+plainly only reads: it returns a number, a boolean or an enum value, assigns only its own
+variables, and so does all that it calls. Here `pos` keeps its value during `at_end`.
+
+```v shared
+module properties
+
+struct Input {
+	text string
+mut:
+	pos int
+}
+
+fn (s &Input) at_end() bool {
+	return s.pos >= s.text.len
+}
+
+fn (mut s Input) skip() {
+	if s.pos < 0 || s.pos > s.text.len { return }
+	before := s.pos
+	if !s.at_end() { s.pos = before }
+	assert s.pos == before
+}
+```
+
 Named `@[params]` fields, omitted trailing arguments, variadic tails and
 explicit generic calls with a non-scalar type argument are matched to the
 declared signature, so the call to `strconv.atof64` below, which omits its
