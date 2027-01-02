@@ -8521,6 +8521,9 @@ fn (mut tc TypeChecker) ownership_prescan_literal_element_is_fresh(id flat.NodeI
 }
 
 fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, local_types map[string]Type) bool {
+	if payload := tc.ownership_sum_constructor_payload(id) {
+		return tc.ownership_prescan_fresh_array_element(payload, local_types)
+	}
 	node := tc.a.node(tc.ownership_unwrap_expr(id))
 	if node.kind == .array_init {
 		typ := unalias_type(tc.resolve_type(id))
