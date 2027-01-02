@@ -2251,7 +2251,20 @@ fn transform_after_prepare(mut t Transformer, mut a flat.FlatAst, _used_fns map[
 	used_log_was_active := t.used_fns_log_active
 	used_log_start := t.used_fns_log.len
 	t.used_fns_log_active = true
+	if !isnil(t.tc) {
+		// Resolving a selector first asks whether any static type method has its
+		// name. Only a helper that keeps no arena of its own for merging listed the
+		// names; the others, and a serial run, built the candidate type names of
+		// every selector whose base is no value. List them once for the stage: the
+		// workers fork their checkers from this one and take the list along.
+		t.tc.refresh_transform_static_method_names()
+	}
 	was_parallel := t.transform_all_dispatch(want_parallel)
+	if !isnil(t.tc) {
+		// A run of batches on this transformer dropped the list with its last one,
+		// and the bodies lowered below resolve selectors as well.
+		t.tc.refresh_transform_static_method_names()
+	}
 	impl_sw.restart()
 	t.retain_current_worker_scope_all()
 	t.apply_ignored_comptime_for_nodes()
@@ -2294,6 +2307,8 @@ fn transform_after_prepare(mut t Transformer, mut a flat.FlatAst, _used_fns map[
 	// arena; drop the master checker's pointer before the driver releases it.
 	if !isnil(t.tc) {
 		t.tc.reset_body_resolve_memo()
+		// So was the list of static method names.
+		t.tc.forget_transform_static_method_names()
 	}
 	t.used_fns_log_active = used_log_was_active
 	t.release_finished_scratch()
