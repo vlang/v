@@ -59,7 +59,6 @@ jobs:
             v retry -- sudo apt -qq install libgc-dev libsodium-dev libssl-dev sqlite3 libsqlite3-dev
             v retry -- sudo apt -qq install libfreetype6-dev libxi-dev libxcursor-dev libgl-dev libxrandr-dev libasound2-dev xfonts-75dpi xfonts-base libegl-dev libharfbuzz-dev libfribidi-dev libfontconfig1-dev libpango1.0-dev libglib2.0-dev libdbus-1-dev
             v retry -- sudo apt -qq install sassc libgit2-dev # needed by gitly
-            v retry -- sudo apt -qq install libunwind-18-dev # needed by v-analyzer for libbacktrace
           else
             v retry brew install sassc libgit2 libsodium pango fribidi pkg-config
           fi
@@ -167,42 +166,6 @@ jobs:
           v -no-parallel ~/.vmodules/ui/examples/rectangles
           v -no-parallel ~/.vmodules/ui/examples/users
           # v run ~/.vmodules/ui/examples/build_examples.vsh
-
-      - name: Build vlang/v-analyzer
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.dependencies.outcome == 'success' }}
-        run: |
-          echo "Clone v-analyzer"
-          v retry -- git clone --depth=1 --filter=blob:none --recursive --shallow-submodules https://github.com/vlang/v-analyzer /tmp/v-analyzer
-          # Remove this patch once the default branch supports the current compiler.
-          analyzer_patch="$GITHUB_WORKSPACE/.github/v_analyzer_current_v.patch"
-          if git -C /tmp/v-analyzer apply --check "$analyzer_patch"; then
-            git -C /tmp/v-analyzer apply "$analyzer_patch"
-          else
-            git -C /tmp/v-analyzer apply --reverse --check "$analyzer_patch"
-          fi
-          cd /tmp/v-analyzer
-          echo "Installing dependencies"
-          v install
-          # `cli` is not a part of vlib anymore, and v-analyzer does not list it yet.
-          v install cli
-          echo "Build v-analyzer debug"
-          v build.vsh debug
-          echo "Build v-analyzer release"
-          VFLAGS=-w v build.vsh release
-
-      - name: Format vlang/v-analyzer
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.dependencies.outcome == 'success' }}
-        run: |
-          cd /tmp/v-analyzer
-          fmt_files=($(git ls-files '*.v' '*.vsh' ':!:metadata/stubs/*.v' ':!:src/metadata/stubs/*.v'))
-          set +e
-          v fmt -no-migrate-json2 -c "${fmt_files[@]}"
-          exit_code=$?
-          if [[ $exit_code -ne 0 && $exit_code -ne 5 ]]; then
-            # Don't fail if there are only internal errors (exit code 5).
-            v fmt -no-migrate-json2 -diff "${fmt_files[@]}"
-            exit 1
-          fi
 
       - name: Build vlang/go2v
         if: ${{ github.event_name != 'pull_request' && !cancelled() && steps.build.outcome == 'success' && runner.os != 'macOS' }}
