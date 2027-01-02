@@ -13673,16 +13673,33 @@ fn (mut b Builder) build_fixed_array_init(node flat.Node) ValueID {
 
 	// `a = [a[1], a[0]]!` in a loop reads the storage that it filled in the
 	// previous iteration. Read all elements before clearing it.
+	// A row is a pointer to storage that a later element can change, as in
+	// `[row, change(mut row)]!`, so copy each row as soon as it is evaluated.
+	rows := if nested_fixed && node.children_count > 0 {
+		b.emit1(.alloca, ptr_i8, alloca_count)
+	} else {
+		ValueID(0)
+	}
+	row_size := b.m.get_or_add_const(b.i64_type, '${actual_elem_size}')
 	mut values := []ValueID{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
 		child_id := b.a.child(&node, i)
 		if b.a.nodes[int(child_id)].kind == .field_init {
 			continue
 		}
-		values << if b.is_multi_type(elem_type) {
+		value := if b.is_multi_type(elem_type) {
 			b.multi_operand(child_id, elem_type)
 		} else {
 			b.coerce_numeric_value(b.build_expr(child_id), elem_type)
+		}
+		if nested_fixed {
+			offset := b.m.get_or_add_const(b.i64_type, '${values.len * actual_elem_size}')
+			row := b.emit2(.get_element_ptr, ptr_i8, rows, offset)
+			// A struct field gives the row itself instead of a pointer to it.
+			b.copy_bytes(row, b.fixed_array_storage(value), row_size)
+			values << row
+		} else {
+			values << value
 		}
 	}
 
@@ -13695,15 +13712,7 @@ fn (mut b Builder) build_fixed_array_init(node flat.Node) ValueID {
 		offset := b.m.get_or_add_const(b.i64_type, '${elem_index * actual_elem_size}')
 		slot_i8 := b.emit2(.get_element_ptr, ptr_i8, data, offset)
 		if nested_fixed {
-			source := if b.value_type(value) == ptr_i8 {
-				value
-			} else {
-				b.emit1(.bitcast, ptr_i8, value)
-			}
-			memcpy_ref := b.m.add_value(.func_ref, b.void_type, 'memcpy',
-				b.runtime_fn_id('memcpy'))
-			size := b.m.get_or_add_const(b.i64_type, '${actual_elem_size}')
-			b.emit4(.call, ptr_i8, memcpy_ref, slot_i8, source, size)
+			b.copy_bytes(slot_i8, value, row_size)
 		} else {
 			slot := if ptr_elem == ptr_i8 {
 				slot_i8
@@ -13717,6 +13726,17 @@ fn (mut b Builder) build_fixed_array_init(node flat.Node) ValueID {
 		return b.emit1(.bitcast, b.resolve_type(node.source_value_id()), data)
 	}
 	return alloca
+}
+
+fn (mut b Builder) copy_bytes(target ValueID, source ValueID, size ValueID) {
+	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
+	from := if b.value_type(source) == ptr_i8 {
+		source
+	} else {
+		b.emit1(.bitcast, ptr_i8, source)
+	}
+	memcpy_ref := b.m.add_value(.func_ref, b.void_type, 'memcpy', b.runtime_fn_id('memcpy'))
+	b.emit4(.call, ptr_i8, memcpy_ref, target, from, size)
 }
 
 fn (mut b Builder) build_or_expr(id flat.NodeId, node flat.Node) ValueID {

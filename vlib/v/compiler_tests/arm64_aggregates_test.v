@@ -375,3 +375,70 @@ fn main() {
 			'[3, 3]']
 	}
 }
+
+// A later element can change the variable that an earlier one was read from.
+fn test_fixed_array_literals_keep_the_value_of_each_element() {
+	$if macos && arm64 {
+		assert run_arm64('literal_rows', 'struct Big {
+mut:
+	a int
+	b [3]int
+	c string
+}
+
+struct Holder {
+mut:
+	row [2]int
+}
+
+fn change(mut row [2]int) [2]int {
+	row[0] += 10
+	return [row[0], 7]!
+}
+
+fn change_big(mut big Big) Big {
+	big.a++
+	big.b[1] = 50
+	big.c = "new"
+	return big
+}
+
+fn change_holder(mut h Holder) [2]int {
+	h.row[1] = 99
+	return h.row
+}
+
+fn change_deep(mut d [2][2]int) [2][2]int {
+	d[1][1] = 77
+	return d
+}
+
+fn main() {
+	mut row := [1, 2]!
+	rows := [row, change(mut row), row]!
+	println(rows)
+	mut big := Big{1, [1, 2, 3]!, "old"}
+	bigs := [big, change_big(mut big), big]!
+	println(bigs[0].b)
+	println(bigs[0].c)
+	println(bigs[2].b)
+	mut h := Holder{[3, 4]!}
+	held := [h.row, change_holder(mut h)]!
+	println(held)
+	mut deep := [[1, 2]!, [3, 4]!]!
+	deeps := [deep, change_deep(mut deep)]!
+	println(deeps)
+	mut turn := [[1, 2]!, [3, 4]!, [5, 6]!]!
+	for _ in 0 .. 4 {
+		turn = [turn[1], turn[2], turn[0]]!
+		println(turn)
+	}
+	mut list := [row, change(mut row)]
+	println(list)
+}
+') == ['[[1, 2], [11, 7], [11, 2]]', '[1, 2, 3]', 'old', '[1, 50, 3]', '[[3, 4], [3, 99]]',
+			'[[[1, 2], [3, 4]], [[1, 2], [3, 77]]]', '[[3, 4], [5, 6], [1, 2]]',
+			'[[5, 6], [1, 2], [3, 4]]', '[[1, 2], [3, 4], [5, 6]]', '[[3, 4], [5, 6], [1, 2]]',
+			'[[11, 2], [21, 7]]']
+	}
+}
