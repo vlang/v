@@ -635,6 +635,8 @@ mut:
 	// lock_waits counts the objects another process was building when requested.
 	lock_waits                    int
 	temporary_objects             []string
+	// temporary_object_prefix keeps the names of objects apart that several threads build.
+	temporary_object_prefix       string
 	vroot                         string
 	compiler_versions             map[string]string
 	compiler_answers              map[string]os.Result
@@ -769,8 +771,8 @@ fn c_link_object_jobs(flags []string, start int, language string) []CLinkObjectJ
 }
 
 // prebuild_c_link_objects builds the objects of the link inputs `flags` from `start` on, once
-// prepare_c_flags_for_link met one that the cache did not have, or that another process was
-// building: a cold native dependency (mbedtls is 109 sources) built one by one took most of a
+// prepare_c_flags_for_link met one that the cache did not have (it never has those of MSVC), or
+// that another process was building: a cold native dependency (mbedtls is 109 sources) built one by one took most of a
 // cold build. Threads (VJOBS) build several objects at a time, and an object that another
 // process builds is left to it: test runners that need the same objects share the work
 // instead of waiting for each other. It returns what it made of each object, by its index in
@@ -843,6 +845,8 @@ fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, pla
 	mut result := CPrebuildWorkerResult{
 		stats: CObjectCacheStats{
 			compiler_versions:      known.compiler_versions.clone()
+			// This many objects were there before, so a later call gets names of its own too.
+			temporary_object_prefix: '${known.temporary_objects.len:x}_${first:x}_'
 			vroot:                  known.vroot
 			compiler_answers:       known.compiler_answers.clone()
 			tinycc_compilers:       known.tinycc_compilers.clone()
@@ -1025,6 +1029,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 			stats.requests++
 			scans_before := stats.dependency_scans
 			lock_waits_before := stats.lock_waits
+			temporaries_before := stats.temporary_objects.len
 			adjacent_language := if !os.exists(clean) {
 				if source_file := c_source_from_object_file(clean) {
 					c_source_language(source_file, active_language)
@@ -1045,9 +1050,11 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 					uncached_dir, mut stats)!
 			}
 			if !prebuilt
-				&& (stats.dependency_scans > scans_before || stats.lock_waits > lock_waits_before) {
-				// The cache is cold (it lacked the object, or another process was building it):
-				// build the other objects now, several at a time.
+				&& (stats.dependency_scans > scans_before || stats.lock_waits > lock_waits_before
+				|| stats.temporary_objects.len > temporaries_before) {
+				// The cache is cold (it lacked the object, or another process was building it),
+				// or does not hold the objects of this compiler (MSVC, for example): build the
+				// other objects now, several at a time.
 				prebuilt = true
 				prebuilt_objects = prebuild_c_link_objects(flags, i + 1, active_language,
 					&compile_plan, c_std, cxx_std, no_std, pic_flag, target_args, target, c_compiler,
@@ -2523,7 +2530,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 		// Private build directories need short names to stay below MAX_PATH.
 		// C-only exports have no such directory, so their objects need unique names.
 		object_name := if uncached_dir.len > 0 {
-			'native_${stats.temporary_objects.len:x}.obj'
+			'native_${stats.temporary_object_prefix}${stats.temporary_objects.len:x}.obj'
 		} else {
 			'native_${tempname.unique_token()}.obj'
 		}
