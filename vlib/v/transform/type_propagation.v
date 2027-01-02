@@ -2083,6 +2083,11 @@ fn (t &Transformer) array_call_type_name(id NodeId, node Node) ?u32 {
 	if node.children_count == 0 { return none }
 	fn_node := t.first_child_node(node)
 	if !is_selector(fn_node) { return none }
+	// Only these builtins take their result type from the receiver; resolve it for them alone.
+	if fn_node.value !in ['filter', 'clone', 'reverse', 'sorted', 'sorted_with_compare', 'repeat',
+		'repeat_to_depth', 'first', 'last', 'pop', 'pop_left'] {
+		return none
+	}
 	base_type0_id := t.first_child_type(fn_node)
 	base_type := (if is_pointer_type(base_type0_id) {
 		raw_base(base_type0_id)
