@@ -52,6 +52,7 @@ fn comptime_nominal_value_type(value Value) u32 {
 		StructValue { value.type_name }
 		EnumValue { value.type_name }
 		SumValue { value.type_name }
+		InterfaceValue { comptime_nominal_value_type(*value.payload) }
 		else { u32(0) }
 	}
 }

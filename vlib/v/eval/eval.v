@@ -27,6 +27,7 @@ const eval_type_os_result = flat.source_type_id('os.Result')
 pub type Value = ArrayValue
 	| EnumValue
 	| FnValue
+	| InterfaceValue
 	| MapValue
 	| ModuleValue
 	| RangeValue
@@ -124,6 +125,14 @@ pub struct SumValue {
 pub:
 	type_name    u32
 	variant_name u32
+pub mut:
+	payload &Value
+}
+
+pub struct InterfaceValue {
+pub:
+	type_name     u32
+	concrete_type u32
 pub mut:
 	payload &Value
 }
@@ -371,6 +380,7 @@ mut:
 	enum_types                map[u32]TypeAliasInfo
 	sizeof_type_bindings      map[u32]TypeLayout
 	sum_types                 flat.SourceTypeListBindings
+	interfaces                map[u32]bool
 	type_aliases              map[u32]TypeAliasInfo
 	type_names                map[string]map[u32]bool
 	module_imports            map[string][]string
@@ -520,6 +530,7 @@ fn (mut e Eval) reset(a &flat.FlatAst) {
 	e.comptime_type_checker = unsafe { nil }
 	e.comptime_const_type_stack = []flat.NodeId{}
 	e.sum_types = flat.SourceTypeListBindings{}
+	e.interfaces = map[u32]bool{}
 	e.type_aliases = map[u32]TypeAliasInfo{}
 	e.type_names = map[string]map[u32]bool{}
 	e.module_imports = map[string][]string{}
@@ -806,6 +817,14 @@ fn (mut e Eval) register_files() ! {
 					e.structs[qualified_name] = info
 					if module_name in ['main', 'builtin'] {
 						e.structs[child.source_value_id()] = info
+					}
+				}
+				.interface_decl {
+					e.type_names[module_name][child.source_value_id()] = true
+					qualified_name := e.qualify_type_name(module_name, child.source_value_id())
+					e.interfaces[qualified_name] = true
+					if module_name in ['main', 'builtin'] {
+						e.interfaces[child.source_value_id()] = true
 					}
 				}
 				.type_decl {
@@ -2122,7 +2141,8 @@ fn (mut e Eval) assign_target_typed_flow(id flat.NodeId, value Value, declare bo
 fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 	if int(id) < 0 { return 0 }
 	node := e.node(id)
-	if node.kind in [.struct_init, .cast_expr, .as_expr] {
+	if node.kind in [.struct_init, .cast_expr, .as_expr, .map_init]
+		&& node.source_value_id() != 0 {
 		return e.qualify_nested_type_name(e.current_module_name(), node.source_value_id())
 	}
 	if node.kind == .fn_literal {
@@ -2626,6 +2646,11 @@ fn (mut e Eval) set_selector_value(container Value, field_name string, value Val
 			sv.payload = new_value_reference(e.set_selector_value(sv.payload, field_name, value)!)
 			return sv
 		}
+		InterfaceValue {
+			mut iv := container
+			iv.payload = new_value_reference(e.set_selector_value(iv.payload, field_name, value)!)
+			return iv
+		}
 		else {
 			return error('v.eval: selector assignment expects struct, got `${e.runtime_type_name(container)}`')
 		}
@@ -2763,16 +2788,62 @@ fn (mut e Eval) smartcast_binding_from_condition(cond_id flat.NodeId) ?Smartcast
 		return SmartcastBinding{
 			name:      left.value
 			value:     value
-			type_name: e.normalize_type_name(node.source_value_id())
+			type_name: e.resolve_declared_source_type(node.source_value_id())
 		}
 	}
 	return none
 }
 
 fn (e &Eval) smartcast_value(value Value, target_type_id u32) ?Value {
-	if value is SumValue {
-		if e.type_name_matches(value.variant_name, target_type_id) || e.value_matches_type_name(value.payload, target_type_id) {
+	resolved_target := e.resolve_as_target_type(target_type_id)
+	if value is InterfaceValue {
+		if e.is_interface_type_name(resolved_target) {
+			if e.runtime_type_matches_target(value.type_name, resolved_target)
+				|| e.type_id_implements_interface(value.concrete_type, resolved_target) {
+				return InterfaceValue{
+					type_name:     resolved_target
+					concrete_type: value.concrete_type
+					payload:       value.payload
+				}
+			}
+			return none
+		}
+		if e.interface_concrete_matches_target(value, target_type_id) {
 			return *value.payload
+		}
+		return none
+	}
+	if value is SumValue {
+		mut current := Value(value)
+		for current is SumValue {
+			sum := current as SumValue
+			if e.runtime_type_matches_target(sum.type_name, resolved_target) {
+				return current
+			}
+			if sum.variant_name != 0 && e.sum_direct_variant_matches(sum, target_type_id, resolved_target) {
+				return *sum.payload
+			}
+			payload := *sum.payload
+			if payload is SumValue && e.sum_should_recurse_into_payload(sum, payload, target_type_id)
+				&& e.value_matches_type_name(payload, target_type_id) {
+				current = payload
+				continue
+			}
+			if sum.variant_name != 0
+				&& e.sum_type_has_direct_variant_nominal(sum.type_name, e.resolve_declared_source_type(target_type_id)) {
+				return none
+			}
+			if sum.variant_name != 0 && e.sum_type_has_direct_variant_nominal(sum.type_name, sum.variant_name) {
+				return none
+			}
+			if e.sum_variant_matches_target(sum, target_type_id) {
+				current = payload
+				continue
+			}
+			return none
+		}
+		if e.value_matches_type_name(current, target_type_id) {
+			return current
 		}
 	}
 	return none
@@ -3319,14 +3390,22 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 				elem_type_name: e.infer_expr_type_name(e.child(node, 0))
 			}
 		}
-		.cast_expr, .as_expr {
+		.cast_expr {
 			if result := e.wide_literal(node) { return result }
 			value := e.eval_expr(e.child(node, 0))!
 			return e.comptime_cast(value, node.source_value_id(), e.infer_expr_type_name(e.child(node, 0)))
 		}
+		.as_expr {
+			child_id := e.child(node, 0)
+			value := e.eval_expr(child_id)!
+			return e.eval_as_cast(value, node.source_value_id(), e.infer_expr_type_name(child_id),
+				e.smartcast_origin_sum_type(child_id))
+		}
 		.is_expr {
-			value := e.eval_expr(e.child(node, 0))!
-			return Value(e.value_matches_type_name(value, node.source_value_id()))
+			child_id := e.child(node, 0)
+			value := e.eval_expr(child_id)!
+			return Value(e.eval_is_expr(value, node.source_value_id(), e.infer_expr_type_name(child_id),
+				e.smartcast_origin_sum_type(child_id)))
 		}
 		.in_expr {
 			return flow_value(e.eval_in_expr_flow(node)!)
@@ -3506,7 +3585,7 @@ fn (mut e Eval) eval_expr_flow(id flat.NodeId) !FlowSignal {
 				elem_type_name: e.infer_expr_type_name(e.child(node, 0))
 			})
 		}
-		.cast_expr, .as_expr {
+		.cast_expr {
 			if result := e.wide_literal(node) { return value_flow(result) }
 			value_signal := e.eval_expr_flow(e.child(node, 0))!
 			if value_signal.kind != .normal {
@@ -3514,12 +3593,23 @@ fn (mut e Eval) eval_expr_flow(id flat.NodeId) !FlowSignal {
 			}
 			return value_flow(e.comptime_cast(flow_value(value_signal), node.source_value_id(), e.infer_expr_type_name(e.child(node, 0)))!)
 		}
-		.is_expr {
-			value_signal := e.eval_expr_flow(e.child(node, 0))!
+		.as_expr {
+			child_id := e.child(node, 0)
+			value_signal := e.eval_expr_flow(child_id)!
 			if value_signal.kind != .normal {
 				return value_signal
 			}
-			return value_flow(Value(e.value_matches_type_name(flow_value(value_signal), node.source_value_id())))
+			return value_flow(e.eval_as_cast(flow_value(value_signal), node.source_value_id(),
+				e.infer_expr_type_name(child_id), e.smartcast_origin_sum_type(child_id))!)
+		}
+		.is_expr {
+			child_id := e.child(node, 0)
+			value_signal := e.eval_expr_flow(child_id)!
+			if value_signal.kind != .normal {
+				return value_signal
+			}
+			return value_flow(Value(e.eval_is_expr(flow_value(value_signal), node.source_value_id(),
+				e.infer_expr_type_name(child_id), e.smartcast_origin_sum_type(child_id))))
 		}
 		.in_expr { return e.eval_in_expr_flow(node) }
 		.array_literal {
@@ -3597,14 +3687,18 @@ fn (mut e Eval) eval_expr_flow_expected(id flat.NodeId, expected_type_id u32) !F
 			}
 		}
 	}
+	source_type := if int(id) >= 0 { e.infer_expr_type_name(id) } else { u32(0) }
 	if e.comptime_mode && int(id) >= 0 && expected_type_id != 0 {
-		e.comptime_check_error_interface_conversion(e.infer_expr_type_name(id), expected_type_id)!
+		e.comptime_check_error_interface_conversion(source_type, expected_type_id)!
 	}
 	signal := e.eval_expr_flow(id)!
 	if signal.kind == .normal && e.comptime_is_intrinsic_error_result(id, expected_type_id, flow_value(signal)) {
 		// Direct error()/error_with_code() returns enter the error branch even
 		// when the successful payload is itself IError or another interface.
 		return value_flow(comptime_error_result(flow_value(signal)))
+	}
+	if signal.kind == .normal && expected_type_id != 0 && e.needs_source_typed_adaptation(expected_type_id) {
+		return value_flow(e.adapt_value_to_type_name_from(flow_value(signal), expected_type_id, source_type))
 	}
 	return signal
 }
@@ -4256,6 +4350,9 @@ fn (e &Eval) method_call_param_type_names(receiver Value, receiver_type_name_id 
 	if receiver is SumValue {
 		return e.method_call_param_type_names(receiver.payload, receiver.variant_name, method_name)
 	}
+	if receiver is InterfaceValue {
+		return e.method_call_param_type_names(*receiver.payload, receiver.concrete_type, method_name)
+	}
 	return []u32{}
 }
 
@@ -4305,7 +4402,12 @@ fn (mut e Eval) eval_call_arg_values(node &flat.Node, expected_types_ids []u32) 
 			mut_lvalues[arg_index] = resolved
 			continue
 		}
-		signal := e.eval_expr_flow_expected(arg_id, value_expected_type)!
+		arg_expected_type := if flat.source_type_shape(expected_type).has(.pointer) {
+			expected_type
+		} else {
+			value_expected_type
+		}
+		signal := e.eval_expr_flow_expected(arg_id, arg_expected_type)!
 		if signal.kind != .normal { return signal }
 		args << flow_value(signal)
 	}
@@ -4759,6 +4861,20 @@ fn (mut e Eval) eval_selector_value(left Value, field string) !Value {
 		}
 		SumValue {
 			return e.eval_sum_selector(left, field)
+		}
+		InterfaceValue {
+			if field == '_typ' {
+				return Value(i64(left.concrete_type))
+			}
+			inner := *left.payload
+			if inner is StructValue {
+				if field in inner.fields {
+					return inner.fields[field] or { void_value() }
+				}
+			}
+			if inner is SumValue {
+				return e.eval_sum_selector(inner, field)
+			}
 		}
 		else {}
 	}
@@ -6396,6 +6512,41 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 		method := e.maybe_call_runtime_string_method(receiver, method_name, args)!
 		if method.found { return MethodCallResult{ value: method.value, receiver: receiver } }
 	}
+	if receiver is InterfaceValue {
+		if target := e.resolve_method_target(receiver.concrete_type, method_name) {
+			result := e.call_method_target(*receiver.payload, target, args)!
+			if result.receiver_changed {
+				return MethodCallResult{
+					value:            result.value
+					receiver_changed: true
+					receiver:         InterfaceValue{
+						type_name:     receiver.type_name
+						concrete_type: receiver.concrete_type
+						payload:       new_value_reference(result.receiver)
+					}
+					mutated_args:     result.mutated_args
+				}
+			}
+			return result
+		}
+		if target := e.resolve_method_target(receiver.type_name, method_name) {
+			return e.call_method_target(receiver, target, args)!
+		}
+		result := e.call_value_method(*receiver.payload, receiver.concrete_type, method_name, args)!
+		if result.receiver_changed {
+			return MethodCallResult{
+				value:            result.value
+				receiver_changed: true
+				receiver:         InterfaceValue{
+					type_name:     receiver.type_name
+					concrete_type: receiver.concrete_type
+					payload:       new_value_reference(result.receiver)
+				}
+				mutated_args:     result.mutated_args
+			}
+		}
+		return result
+	}
 	if static_type_name != 0 {
 		if target := e.resolve_method_target(static_type_name, method_name) {
 			return e.call_method_target(receiver, target, args)!
@@ -7090,6 +7241,13 @@ fn (e &Eval) value_eq(left Value, right Value) bool {
 				&& left.variant_name == right.variant_name
 				&& e.value_eq(left.payload, right.payload)
 		}
+		InterfaceValue {
+			if right is InterfaceValue {
+				return left.concrete_type == right.concrete_type
+					&& e.value_eq(*left.payload, *right.payload)
+			}
+			return e.value_eq(*left.payload, right)
+		}
 		else {
 			return false
 		}
@@ -7235,6 +7393,13 @@ fn (mut e Eval) zero_value_like(value Value) !Value {
 				type_name:    value.type_name
 				variant_name: value.variant_name
 				payload:      new_value_reference(e.zero_value_like(value.payload)!)
+			}
+		}
+		InterfaceValue {
+			return InterfaceValue{
+				type_name:     value.type_name
+				concrete_type: value.concrete_type
+				payload:       new_value_reference(e.zero_value_like(value.payload)!)
 			}
 		}
 		else {
@@ -7467,8 +7632,26 @@ fn (e &Eval) resolve_struct_type_name_in_module(type_name_id u32, module_name st
 }
 
 fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
+	return e.adapt_value_to_type_name_from(value, type_name_id, u32(0))
+}
+
+fn (e &Eval) needs_source_typed_adaptation(type_name_id u32) bool {
+	if type_name_id == 0 {
+		return false
+	}
+	bound := eval_trimmed_source_type_id(e.comptime_bound_type(type_name_id))
+	if bound == 0 || is_reference_type(bound) || flat.source_type_shape(bound).has(.optional) {
+		return false
+	}
+	resolved := e.resolve_as_target_type(bound)
+	return resolved != 0 && !is_reference_type(resolved)
+		&& !flat.source_type_shape(resolved).has(.optional)
+		&& (e.sum_types.contains(resolved) || e.is_interface_type_name(resolved))
+}
+
+fn (e &Eval) adapt_value_to_type_name_from(value Value, type_name_id u32, source_type_id u32) Value {
 	bound := e.comptime_bound_type(type_name_id)
-	if bound != type_name_id { return e.adapt_value_to_type_name(value, bound) }
+	if bound != type_name_id { return e.adapt_value_to_type_name_from(value, bound, source_type_id) }
 	shape := flat.source_type_shape(type_name_id)
 	if !e.comptime_mode && is_reference_type(type_name_id) {
 		if value is ReferenceValue {
@@ -7485,8 +7668,8 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 		return value
 	}
 	if alias := e.type_alias_info_in_module(type_name_id, e.current_module_name()) {
-		return e.adapt_value_to_type_name(value, e.qualify_type_name(alias.module_name,
-			alias.target))
+		return e.adapt_value_to_type_name_from(value, e.qualify_type_name(alias.module_name,
+			alias.target), source_type_id)
 	}
 	if value is i64 && comptime_is_integer_type(type_name_id) {
 		return Value(e.comptime_integer_cast(value, type_name_id))
@@ -7523,7 +7706,7 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 			return comptime_error_result(value)
 		}
 		data := if inner_type != 0 {
-			e.adapt_value_to_type_name(value, inner_type)
+			e.adapt_value_to_type_name_from(value, inner_type, source_type_id)
 		} else {
 			value
 		}
@@ -7603,11 +7786,23 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 	if type_name_id in e.enum_fields {
 		return e.enum_value(type_name_id, value)
 	}
-	if e.sum_types.contains(target_type_name) && !e.value_matches_type_name(value, target_type_name) {
-		return e.wrap_sum_value(target_type_name, value)
+	if e.sum_types.contains(target_type_name) {
+		if value is SumValue && e.runtime_type_matches_target(value.type_name, target_type_name) {
+			return value
+		}
+		return e.wrap_sum_value_typed(target_type_name, value, source_type_id)
 	}
-	if e.sum_types.contains(type_name_id) && !e.value_matches_type_name(value, type_name_id) {
-		return e.wrap_sum_value(type_name_id, value)
+	if e.sum_types.contains(type_name_id) {
+		if value is SumValue && e.runtime_type_matches_target(value.type_name, type_name_id) {
+			return value
+		}
+		return e.wrap_sum_value_typed(type_name_id, value, source_type_id)
+	}
+	if !is_reference_type(type_name_id) && e.is_interface_type_name(target_type_name) {
+		return e.wrap_interface_value(target_type_name, value, source_type_id)
+	}
+	if !is_reference_type(type_name_id) && e.is_interface_type_name(type_name_id) {
+		return e.wrap_interface_value(type_name_id, value, source_type_id)
 	}
 	return value
 }
@@ -7623,7 +7818,155 @@ fn (e &Eval) is_option_like_value(value Value) bool {
 }
 
 fn (e &Eval) wrap_sum_value(type_name_id u32, value Value) Value {
-	return SumValue{ type_name: type_name_id, variant_name: e.runtime_type_id(value), payload: new_value_reference(value) }
+	return e.wrap_sum_value_typed(type_name_id, value, u32(0))
+}
+
+fn (e &Eval) wrap_sum_value_typed(type_name_id u32, value Value, source_type_id u32) Value {
+	candidate_source := e.resolve_declared_source_type(source_type_id)
+	runtime_id := e.canonical_runtime_type_nominal(e.runtime_type_id(value))
+	variants := e.sum_types.type_ids(type_name_id) or { []u32{} }
+	// Priority 1: exact nominal match on the source expression's declared type.
+	if candidate_source != 0 {
+		for variant in variants {
+			if e.canonical_runtime_type_nominal(variant) == candidate_source {
+				payload := e.adapt_sum_variant_payload(value, variant, candidate_source)
+				return SumValue{
+					type_name:    type_name_id
+					variant_name: variant
+					payload:      new_value_reference(payload)
+				}
+			}
+		}
+	}
+	// Priority 2: exact nominal match on the runtime value's type.
+	if runtime_id != 0 {
+		for variant in variants {
+			if e.canonical_runtime_type_nominal(variant) == runtime_id {
+				payload := e.adapt_sum_variant_payload(value, variant, candidate_source)
+				return SumValue{
+					type_name:    type_name_id
+					variant_name: variant
+					payload:      new_value_reference(payload)
+				}
+			}
+		}
+	}
+	// Priority 3: nested sum type variant containing the source/runtime type.
+	nested_probe := if candidate_source != 0 { candidate_source } else { runtime_id }
+	for variant in variants {
+		resolved_variant := e.resolve_runtime_type(variant)
+		if e.sum_types.contains(resolved_variant)
+			&& (nested_probe != 0 && e.sum_type_contains_target(resolved_variant, nested_probe, [])) {
+			inner := e.wrap_sum_value_typed(resolved_variant, value, source_type_id)
+			return SumValue{
+				type_name:    type_name_id
+				variant_name: variant
+				payload:      new_value_reference(inner)
+			}
+		}
+	}
+	// Priority 4: interface variant implemented by the value.
+	concrete_id := if candidate_source != 0 && !e.is_interface_type_name(candidate_source) {
+		candidate_source
+	} else {
+		runtime_id
+	}
+	for variant in variants {
+		if e.is_interface_type_name(variant) && e.type_id_implements_interface(concrete_id, variant) {
+			boxed := e.wrap_interface_value(variant, value, source_type_id)
+			return SumValue{
+				type_name:    type_name_id
+				variant_name: variant
+				payload:      new_value_reference(boxed)
+			}
+		}
+	}
+	// Priority 5: unique alias/compatible variant fallback (e.g. untyped literal to u8/MyStr).
+	mut unique_variant := u32(0)
+	for variant in variants {
+		resolved_v := e.resolve_runtime_type(variant)
+		matches_source := candidate_source != 0
+			&& e.resolve_runtime_type(candidate_source) == resolved_v
+		if matches_source || e.value_matches_type_name(value, resolved_v) {
+			if unique_variant != 0 {
+				unique_variant = 0
+				break
+			}
+			unique_variant = variant
+		}
+	}
+	if unique_variant != 0 {
+		payload := e.adapt_sum_variant_payload(value, unique_variant, candidate_source)
+		return SumValue{
+			type_name:    type_name_id
+			variant_name: unique_variant
+			payload:      new_value_reference(payload)
+		}
+	}
+	fallback := if candidate_source != 0 { candidate_source } else { runtime_id }
+	return SumValue{
+		type_name:    type_name_id
+		variant_name: fallback
+		payload:      new_value_reference(value)
+	}
+}
+
+fn (e &Eval) adapt_sum_variant_payload(value Value, variant_id u32, source_type_id u32) Value {
+	resolved := e.resolve_runtime_type(variant_id)
+	if e.is_interface_type_name(resolved) {
+		return e.wrap_interface_value(resolved, value, source_type_id)
+	}
+	if e.sum_types.contains(resolved) {
+		if value is SumValue && e.runtime_type_matches_target(value.type_name, resolved) {
+			return value
+		}
+		return e.wrap_sum_value_typed(resolved, value, source_type_id)
+	}
+	if value is i64 && comptime_is_integer_type(resolved) {
+		return Value(e.comptime_integer_cast(value, resolved))
+	}
+	if resolved == flat.source_type_f32 && value is f64 {
+		return Value(f64(f32(value)))
+	}
+	if flat.source_type_shape(resolved).has(.option_type) {
+		return e.adapt_value_to_type_name(value, resolved)
+	}
+	return value
+}
+
+fn (e &Eval) wrap_interface_value(iface_type_id u32, value Value, source_type_id u32) Value {
+	resolved_iface := e.resolve_as_target_type(iface_type_id)
+	if value is InterfaceValue {
+		if value.type_name == resolved_iface {
+			return value
+		}
+		return InterfaceValue{
+			type_name:     resolved_iface
+			concrete_type: value.concrete_type
+			payload:       value.payload
+		}
+	}
+	concrete := e.resolve_interface_concrete_type(value, source_type_id)
+	return InterfaceValue{
+		type_name:     resolved_iface
+		concrete_type: concrete
+		payload:       new_value_reference(value)
+	}
+}
+
+fn (e &Eval) resolve_interface_concrete_type(value Value, source_type_id u32) u32 {
+	if value is InterfaceValue {
+		return value.concrete_type
+	}
+	candidate := e.resolve_declared_source_type(source_type_id)
+	if candidate != 0 && !e.is_interface_type_name(candidate) {
+		resolved_candidate := e.resolve_runtime_type(candidate)
+		if !e.sum_types.contains(resolved_candidate)
+			&& e.value_matches_type_name(value, resolved_candidate) {
+			return candidate
+		}
+	}
+	return e.canonical_runtime_type_nominal(e.runtime_type_id(value))
 }
 
 fn (e &Eval) unwrap_sum_cast_value(value Value, type_name_id u32) Value {
@@ -7637,10 +7980,18 @@ fn (e &Eval) unwrap_sum_cast_value(value Value, type_name_id u32) Value {
 }
 
 fn (e &Eval) cast_value(value Value, type_name_id u32) !Value {
-	return e.cast_value_in_module(value, type_name_id, e.current_module_name())
+	return e.cast_value_in_module_from(value, type_name_id, e.current_module_name(), u32(0))
+}
+
+fn (e &Eval) cast_value_with_source(value Value, type_name_id u32, source_type_id u32) !Value {
+	return e.cast_value_in_module_from(value, type_name_id, e.current_module_name(), source_type_id)
 }
 
 fn (e &Eval) cast_value_in_module(value Value, type_name_id u32, module_name string) !Value {
+	return e.cast_value_in_module_from(value, type_name_id, module_name, u32(0))
+}
+
+fn (e &Eval) cast_value_in_module_from(value Value, type_name_id u32, module_name string, source_type_id u32) !Value {
 	bound := e.comptime_bound_type(type_name_id)
 	if value is StructValue && flat.source_type_shape(bound).has(.array_type) {
 		return e.array_from_header(value, bound)
@@ -7651,7 +8002,7 @@ fn (e &Eval) cast_value_in_module(value Value, type_name_id u32, module_name str
 	name := eval_pointer_base_type_id(e.comptime_bound_type(type_name_id))
 	if name == 0 { return value }
 	if alias := e.type_alias_info_in_module(name, module_name) {
-		return e.cast_value_in_module(value, alias.target, alias.module_name)
+		return e.cast_value_in_module_from(value, alias.target, alias.module_name, source_type_id)
 	}
 	target_name := e.qualify_type_name(module_name, name)
 	source := e.unwrap_sum_cast_value(value, target_name)
@@ -7699,8 +8050,18 @@ fn (e &Eval) cast_value_in_module(value Value, type_name_id u32, module_name str
 		} else {
 			name
 		}
-		if e.value_matches_type_name(source, sum_name) { return source }
-		return e.wrap_sum_value(sum_name, source)
+		if value is SumValue && e.runtime_type_matches_target(value.type_name, sum_name) {
+			return value
+		}
+		return e.wrap_sum_value_typed(sum_name, value, source_type_id)
+	}
+	if e.is_interface_type_name(target_name) || e.is_interface_type_name(name) {
+		iface_name := if e.is_interface_type_name(target_name) {
+			target_name
+		} else {
+			name
+		}
+		return e.wrap_interface_value(iface_name, value, source_type_id)
 	}
 	return source
 }
@@ -7715,42 +8076,700 @@ fn (e &Eval) type_alias_info_in_module(type_name_id u32, module_name string) ?Ty
 	return none
 }
 
-fn (e &Eval) value_matches_type_name(value Value, target_name_id u32) bool {
-	if value is ReferenceValue {
-		return is_reference_type(target_name_id) && value.type_name == e.qualify_nested_type_name(e.current_module_name(), target_name_id)
+fn (e &Eval) smartcast_origin_sum_type(id flat.NodeId) u32 {
+	if int(id) < 0 {
+		return 0
 	}
-	name := e.normalize_type_name(target_name_id)
-	match value {
-		bool { return name == flat.source_type_bool }
+	mut cur := id
+	for e.node(cur).kind == .paren && e.node(cur).children_count > 0 {
+		cur = e.child(e.node(cur), 0)
+	}
+	node := e.node(cur)
+	if node.kind != .ident {
+		return 0
+	}
+	name := node.value
+	start := if e.call_stack.len > 0 && e.call_stack[e.call_stack.len - 1].scope_idx >= 0 {
+		e.call_stack[e.call_stack.len - 1].scope_idx
+	} else {
+		0
+	}
+	for i := start; i < e.scopes.len; i++ {
+		if val := e.scopes[i].vars[name] {
+			if val is SumValue {
+				return val.type_name
+			}
+			if typ := e.scopes[i].types.type_id(name) {
+				resolved := e.resolve_as_target_type(typ)
+				if e.sum_types.contains(resolved) {
+					return resolved
+				}
+			}
+			break
+		}
+	}
+	return 0
+}
+
+fn (mut e Eval) eval_is_expr(value Value, target_type_id u32, source_type_id u32, origin_sum_type u32) bool {
+	bound_target := eval_trimmed_source_type_id(e.comptime_bound_type(target_type_id))
+	resolved_target := e.resolve_as_target_type(bound_target)
+	if e.is_interface_type_name(resolved_target) && isnil(e.comptime_type_checker) && !isnil(e.a) {
+		e.prepare_comptime_types()
+	}
+	mut current := value
+	if !is_reference_type(resolved_target) && current is ReferenceValue {
+		if deref := e.reference_read(current) {
+			current = deref
+		}
+	}
+	if matched := e.concrete_source_matches_target(current, source_type_id, bound_target,
+		resolved_target, origin_sum_type) {
+		return matched
+	}
+	return e.value_matches_type_name(current, bound_target)
+}
+
+fn (e &Eval) concrete_source_matches_target(value Value, source_type_id u32, bound_target u32, resolved_target u32, origin_sum_type u32) ?bool {
+	if source_type_id == 0 || value is SumValue || value is InterfaceValue || value is ReferenceValue
+		|| resolved_target == eval_type_array {
+		return none
+	}
+	src_nominal := e.resolve_declared_source_type(source_type_id)
+	if src_nominal == 0 || is_reference_type(src_nominal) {
+		return none
+	}
+	src_resolved := e.resolve_runtime_type(src_nominal)
+	if e.sum_types.contains(src_resolved) || e.is_interface_type_name(src_resolved) {
+		return none
+	}
+	if e.is_interface_type_name(resolved_target) {
+		return e.type_id_implements_interface(src_nominal, resolved_target)
+	}
+	if e.runtime_type_matches_nominal(src_nominal, bound_target) {
+		return true
+	}
+	if origin_sum_type != 0 && e.sum_type_contains_target_nominal(origin_sum_type, bound_target, []) {
+		return false
+	}
+	return e.runtime_type_matches_target(src_nominal, resolved_target)
+}
+
+fn (mut e Eval) eval_as_cast(value Value, target_type_id u32, source_type_id u32, origin_sum_type u32) !Value {
+	if e.comptime_mode {
+		e.comptime_check_error_interface_conversion(source_type_id, target_type_id)!
+	}
+	bound_target := eval_trimmed_source_type_id(e.comptime_bound_type(target_type_id))
+	if bound_target == 0 {
+		return value
+	}
+	resolved_target := e.resolve_as_target_type(bound_target)
+	if e.is_interface_type_name(resolved_target) && isnil(e.comptime_type_checker) && !isnil(e.a) {
+		e.prepare_comptime_types()
+	}
+	mut current := value
+	if !is_reference_type(resolved_target) && current is ReferenceValue {
+		current = e.reference_read(current)!
+	}
+	mut unwrap_verified := false
+	for current is SumValue {
+		sum := current as SumValue
+		if e.runtime_type_matches_target(sum.type_name, resolved_target) {
+			return current
+		}
+		if sum.variant_name != 0 && e.sum_direct_variant_matches(sum, bound_target, resolved_target) {
+			current = *sum.payload
+			unwrap_verified = true
+			continue
+		}
+		payload := *sum.payload
+		if payload is SumValue && e.sum_should_recurse_into_payload(sum, payload, bound_target) {
+			current = payload
+			unwrap_verified = false
+			continue
+		}
+		if sum.variant_name == 0
+			|| !e.sum_type_has_direct_variant_nominal(sum.type_name, sum.variant_name) {
+			if e.sum_variant_matches_target(sum, bound_target) {
+				current = payload
+				unwrap_verified = false
+				continue
+			}
+		}
+		return e.as_cast_mismatch_error(e.as_cast_actual_type_name(current), bound_target)
+	}
+	if !unwrap_verified {
+		if current is InterfaceValue {
+			iv := current as InterfaceValue
+			if e.is_interface_type_name(resolved_target) {
+				if e.runtime_type_matches_target(iv.type_name, resolved_target)
+					|| e.type_id_implements_interface(iv.concrete_type, resolved_target) {
+					return InterfaceValue{
+						type_name:     resolved_target
+						concrete_type: iv.concrete_type
+						payload:       iv.payload
+					}
+				}
+				return e.as_cast_mismatch_error(e.as_cast_actual_type_name(current), bound_target)
+			}
+			if !e.interface_concrete_matches_target(iv, bound_target) {
+				return e.as_cast_mismatch_error(e.as_cast_actual_type_name(current), bound_target)
+			}
+			current = *iv.payload
+		} else if matched := e.concrete_source_matches_target(current, source_type_id, bound_target,
+			resolved_target, origin_sum_type) {
+			if !matched {
+				return e.as_cast_mismatch_error(flat.source_type_name(e.resolve_declared_source_type(source_type_id)),
+					bound_target)
+			}
+			if e.is_interface_type_name(resolved_target) && !is_reference_type(resolved_target) {
+				return e.wrap_interface_value(resolved_target, current, source_type_id)
+			}
+		} else if !e.value_matches_type_name(current, bound_target) {
+			return e.as_cast_mismatch_error(e.as_cast_actual_type_name(current), bound_target)
+		} else if e.is_interface_type_name(resolved_target) && !is_reference_type(resolved_target) {
+			return e.wrap_interface_value(resolved_target, current, source_type_id)
+		}
+	}
+	if current is i64 && comptime_is_integer_type(resolved_target) {
+		return Value(e.comptime_integer_cast(current, resolved_target))
+	}
+	if current is f64 && resolved_target == flat.source_type_f32 {
+		return Value(f64(f32(current)))
+	}
+	return current
+}
+
+fn (e &Eval) as_cast_mismatch_error(actual string, target_type_id u32) IError {
+	target := flat.source_type_name(target_type_id)
+	return IError(RuntimePanic{
+		message: 'as cast: cannot cast `${actual}` to `${target}`'
+	})
+}
+
+fn (e &Eval) as_cast_actual_type_name(value Value) string {
+	if value is InterfaceValue {
+		if value.concrete_type != 0 {
+			return flat.source_type_name(value.concrete_type)
+		}
+		return flat.source_type_name(e.runtime_type_id(*value.payload))
+	}
+	if value is SumValue {
+		if value.variant_name != 0 {
+			if e.sum_type_has_direct_variant_nominal(value.type_name, value.variant_name)
+				|| e.sum_type_has_direct_variant(value.type_name, value.variant_name) {
+				return flat.source_type_name(value.variant_name)
+			}
+			resolved_sum := e.resolve_runtime_type(value.type_name)
+			variants := e.sum_types.type_ids(resolved_sum) or {
+				e.sum_types.type_ids(value.type_name) or { []u32{} }
+			}
+			mut matched := u32(0)
+			for variant in variants {
+				if e.value_matches_type_name(*value.payload, e.resolve_runtime_type(variant)) {
+					if matched != 0 {
+						matched = 0
+						break
+					}
+					matched = variant
+				}
+			}
+			if matched != 0 {
+				return flat.source_type_name(matched)
+			}
+			return flat.source_type_name(value.variant_name)
+		}
+		return flat.source_type_name(e.runtime_type_id(*value.payload))
+	}
+	return flat.source_type_name(e.runtime_type_id(value))
+}
+
+fn (e &Eval) fn_value_type_id(fv FnValue) u32 {
+	if int(fv.node) < 0 || isnil(e.a) {
+		return 0
+	}
+	node := e.node(fv.node)
+	context := e.fn_value_type_context(fv)
+	mut parts := if node.kind == .fn_decl {
+		context.function_param_type_names(FunctionDef{
+			node:        fv.node
+			module_name: fv.module_name
+			file_name:   fv.file_name
+		}, 0)
+	} else if node.kind == .fn_literal {
+		context.fn_literal_param_type_names_in_module(node, fv.module_name)
+	} else {
+		return 0
+	}
+	ret := if node.typ == 0 || node.typ == flat.source_type_void {
+		u32(0)
+	} else {
+		context.qualify_nested_type_name(fv.module_name, node.typ)
+	}
+	if ret == 0 {
+		return flat.source_type_composition(.void_function_type, parts)
+	}
+	parts << ret
+	return flat.source_type_composition(.function_type, parts)
+}
+
+fn (e &Eval) canonical_fn_type_id(type_id u32, module_name string) u32 {
+	if type_id == 0 {
+		return 0
+	}
+	syntax := flat.source_type_syntax(type_id)
+	if syntax.kind() != .function_type {
+		return type_id
+	}
+	raw_params := syntax.function_params()
+	mut parts := []u32{cap: raw_params.len + 1}
+	for param in raw_params {
+		param_syntax := flat.source_type_syntax(param)
+		param_type := if param_syntax.parameter_type() != 0 {
+			param_syntax.parameter_type()
+		} else {
+			param
+		}
+		parts << if module_name.len > 0 {
+			e.qualify_expected_type_name(module_name, param_type)
+		} else {
+			eval_trimmed_source_type_id(param_type)
+		}
+	}
+	ret := syntax.function_result()
+	if ret == 0 || ret == flat.source_type_void {
+		return flat.source_type_composition(.void_function_type, parts)
+	}
+	parts << if module_name.len > 0 {
+		e.qualify_nested_type_name(module_name, ret)
+	} else {
+		eval_trimmed_source_type_id(ret)
+	}
+	return flat.source_type_composition(.function_type, parts)
+}
+
+fn (e &Eval) canonical_runtime_type_nominal(type_name_id u32) u32 {
+	resolved := eval_trimmed_source_type_id(type_name_id)
+	if resolved == 0 {
+		return 0
+	}
+	if is_reference_type(resolved) {
+		base := eval_pointer_base_type_id(resolved)
+		return flat.source_type_composition_one(.pointer, e.canonical_runtime_type_nominal(base))
+	}
+	return e.canonical_fn_type_id(resolved, '')
+}
+
+fn (e &Eval) resolve_declared_source_type(type_name_id u32) u32 {
+	bound := eval_trimmed_source_type_id(e.comptime_bound_type(type_name_id))
+	if bound == 0 {
+		return 0
+	}
+	if is_reference_type(bound) {
+		base := eval_pointer_base_type_id(bound)
+		return flat.source_type_composition_one(.pointer, e.resolve_declared_source_type(base))
+	}
+	qualified := e.qualify_nested_type_name(e.current_module_name(), bound)
+	return e.canonical_fn_type_id(qualified, e.current_module_name())
+}
+
+fn (e &Eval) resolve_runtime_type(type_name_id u32) u32 {
+	mut resolved := eval_trimmed_source_type_id(type_name_id)
+	if resolved == 0 {
+		return 0
+	}
+	if is_reference_type(resolved) {
+		base := eval_pointer_base_type_id(resolved)
+		return flat.source_type_composition_one(.pointer, e.resolve_runtime_type(base))
+	}
+	mut seen := map[u32]bool{}
+	for resolved != 0 && resolved !in seen {
+		seen[resolved] = true
+		if is_reference_type(resolved) {
+			return e.resolve_runtime_type(resolved)
+		}
+		if alias := e.type_aliases[resolved] {
+			resolved = e.qualify_declared_type_name(alias.module_name, alias.file_name, alias.target)
+		} else {
+			return e.canonical_fn_type_id(resolved, '')
+		}
+	}
+	return e.canonical_fn_type_id(resolved, '')
+}
+
+fn (e &Eval) resolve_as_target_type(type_name_id u32) u32 {
+	bound := eval_trimmed_source_type_id(e.comptime_bound_type(type_name_id))
+	if bound == 0 {
+		return 0
+	}
+	if is_reference_type(bound) {
+		base := eval_pointer_base_type_id(bound)
+		return flat.source_type_composition_one(.pointer, e.resolve_as_target_type(base))
+	}
+	mut resolved := e.qualify_nested_type_name(e.current_module_name(), bound)
+	mut seen := map[u32]bool{}
+	for resolved != 0 && resolved !in seen {
+		seen[resolved] = true
+		if is_reference_type(resolved) {
+			return e.resolve_as_target_type(resolved)
+		}
+		if alias := e.type_alias_info_in_module(resolved, e.current_module_name()) {
+			resolved = e.qualify_declared_type_name(alias.module_name, alias.file_name, alias.target)
+		} else {
+			return e.canonical_fn_type_id(resolved, e.current_module_name())
+		}
+	}
+	return e.canonical_fn_type_id(resolved, e.current_module_name())
+}
+
+fn (e &Eval) strip_builtin_qualifier(type_id u32) u32 {
+	if !flat.source_type_shape(type_id).has(.dotted) {
+		return type_id
+	}
+	syntax := flat.source_type_syntax(type_id)
+	if flat.source_type_name(syntax.qualifier()) != 'builtin' {
+		return type_id
+	}
+	unqualified := syntax.unqualified()
+	mod := e.current_module_name()
+	if mod != 'builtin' && mod in e.type_names && unqualified in e.type_names[mod] {
+		return type_id
+	}
+	return unqualified
+}
+
+fn (e &Eval) runtime_type_matches_nominal(actual_id u32, target_id u32) bool {
+	resolved_actual := e.canonical_runtime_type_nominal(actual_id)
+	resolved_target := e.resolve_declared_source_type(target_id)
+	if resolved_actual == 0 || resolved_target == 0 {
+		return false
+	}
+	if resolved_actual == resolved_target {
+		return true
+	}
+	actual_unqual := e.strip_builtin_qualifier(resolved_actual)
+	target_unqual := e.strip_builtin_qualifier(resolved_target)
+	return (actual_unqual != resolved_actual || target_unqual != resolved_target)
+		&& actual_unqual == target_unqual
+}
+
+fn (e &Eval) runtime_type_matches_target(actual_id u32, target_id u32) bool {
+	resolved_actual := e.resolve_runtime_type(actual_id)
+	resolved_target := e.resolve_as_target_type(target_id)
+	if resolved_actual == 0 || resolved_target == 0 {
+		return false
+	}
+	if resolved_actual == resolved_target {
+		return true
+	}
+	actual_unqual := e.strip_builtin_qualifier(resolved_actual)
+	target_unqual := e.strip_builtin_qualifier(resolved_target)
+	return (actual_unqual != resolved_actual || target_unqual != resolved_target)
+		&& actual_unqual == target_unqual
+}
+
+fn (e &Eval) interface_concrete_matches_target(iv InterfaceValue, target_id u32) bool {
+	if iv.concrete_type == 0 {
+		return false
+	}
+	if e.runtime_type_matches_nominal(iv.concrete_type, target_id) {
+		return true
+	}
+	return e.runtime_type_matches_target(iv.concrete_type, target_id)
+}
+
+fn (e &Eval) is_interface_type_name(type_name_id u32) bool {
+	if type_name_id == 0 {
+		return false
+	}
+	resolved := eval_pointer_base_type_id(e.resolve_as_target_type(type_name_id))
+	if resolved == 0 {
+		return false
+	}
+	if resolved in [eval_type_ierror, flat.source_type_id('builtin.IError')] {
+		return true
+	}
+	if resolved in e.interfaces {
+		return true
+	}
+	generic_base := flat.source_type_syntax(resolved).generic_base()
+	return generic_base != 0 && generic_base in e.interfaces
+}
+
+fn (e &Eval) type_id_implements_interface(actual_id u32, iface_type_id u32) bool {
+	iface_id := eval_pointer_base_type_id(e.resolve_as_target_type(iface_type_id))
+	if actual_id == 0 || iface_id == 0 {
+		return false
+	}
+	if actual_id == comptime_builtin_message_error
+		&& iface_id in [eval_type_ierror, flat.source_type_id('builtin.IError')] {
+		return true
+	}
+	if isnil(e.comptime_type_checker) {
+		return false
+	}
+	mut checker := *e.comptime_type_checker
+	checker.cur_module = e.current_module_name()
+	checker.cur_file = e.current_file_name()
+	parsed_target := checker.parse_type(iface_id)
+	if parsed_target !is vtypes.Interface {
+		return false
+	}
+	mut actual_checker := checker
+	if actual_checker.cur_module != 'main' && !flat.source_type_shape(actual_id).has(.dotted)
+		&& !is_builtin_type_name(actual_id) && 'main' in e.type_names
+		&& actual_id in e.type_names['main']
+		&& !(actual_checker.cur_module in e.type_names
+			&& actual_id in e.type_names[actual_checker.cur_module]) {
+		actual_checker.cur_module = 'main'
+	}
+	return checker.slot_value_compatible(actual_checker.parse_type(actual_id), parsed_target)
+}
+
+fn (e &Eval) sum_type_has_direct_variant_nominal(sum_type_id u32, variant_id u32) bool {
+	resolved_sum := e.resolve_runtime_type(sum_type_id)
+	nominal_variant := e.canonical_runtime_type_nominal(variant_id)
+	if nominal_variant == 0 {
+		return false
+	}
+	variants := e.sum_types.type_ids(resolved_sum) or {
+		e.sum_types.type_ids(sum_type_id) or { return false }
+	}
+	for variant in variants {
+		if e.canonical_runtime_type_nominal(variant) == nominal_variant {
+			return true
+		}
+	}
+	return false
+}
+
+fn (e &Eval) sum_type_has_direct_variant(sum_type_id u32, variant_id u32) bool {
+	resolved_sum := e.resolve_runtime_type(sum_type_id)
+	resolved_variant := e.resolve_runtime_type(variant_id)
+	if resolved_variant == 0 {
+		return false
+	}
+	variants := e.sum_types.type_ids(resolved_sum) or {
+		e.sum_types.type_ids(sum_type_id) or { return false }
+	}
+	for variant in variants {
+		if e.resolve_runtime_type(variant) == resolved_variant {
+			return true
+		}
+	}
+	return false
+}
+
+fn (e &Eval) sum_direct_variant_matches(sum SumValue, nominal_target u32, resolved_target u32) bool {
+	if sum.variant_name == 0 {
+		return false
+	}
+	if e.runtime_type_matches_nominal(sum.variant_name, nominal_target) {
+		return true
+	}
+	if e.sum_type_contains_target_nominal(sum.type_name, nominal_target, []) {
+		return false
+	}
+	return e.runtime_type_matches_target(sum.variant_name, resolved_target)
+}
+
+fn (e &Eval) sum_type_contains_target_nominal(sum_type_id u32, target_id u32, visited []u32) bool {
+	resolved_sum := e.resolve_runtime_type(sum_type_id)
+	if resolved_sum == 0 || resolved_sum in visited {
+		return false
+	}
+	variants := e.sum_types.type_ids(resolved_sum) or {
+		e.sum_types.type_ids(sum_type_id) or { return false }
+	}
+	mut next_visited := visited.clone()
+	next_visited << resolved_sum
+	for variant in variants {
+		if e.runtime_type_matches_nominal(variant, target_id) {
+			return true
+		}
+		if e.sum_type_contains_target_nominal(variant, target_id, next_visited) {
+			return true
+		}
+	}
+	return false
+}
+
+fn (e &Eval) sum_type_contains_target(sum_type_id u32, target_id u32, visited []u32) bool {
+	if e.sum_type_contains_target_nominal(sum_type_id, target_id, visited) {
+		return true
+	}
+	resolved_sum := e.resolve_runtime_type(sum_type_id)
+	if resolved_sum == 0 || resolved_sum in visited {
+		return false
+	}
+	variants := e.sum_types.type_ids(resolved_sum) or {
+		e.sum_types.type_ids(sum_type_id) or { return false }
+	}
+	mut next_visited := visited.clone()
+	next_visited << resolved_sum
+	for variant in variants {
+		if e.runtime_type_matches_target(variant, target_id) {
+			return true
+		}
+		if e.sum_type_contains_target(variant, target_id, next_visited) {
+			return true
+		}
+	}
+	return false
+}
+
+fn (e &Eval) sum_should_recurse_into_payload(sum SumValue, payload SumValue, target_id u32) bool {
+	if e.sum_type_has_direct_variant_nominal(sum.type_name, e.resolve_declared_source_type(target_id)) {
+		return false
+	}
+	if e.sum_type_contains_target_nominal(sum.type_name, target_id, []) {
+		return e.sum_type_contains_target_nominal(payload.type_name, target_id, [])
+	}
+	return e.sum_type_contains_target(payload.type_name, target_id, [])
+}
+
+fn (e &Eval) sum_variant_matches_target(sum SumValue, target_id u32) bool {
+	resolved_target := e.resolve_as_target_type(target_id)
+	if resolved_target == 0 {
+		return false
+	}
+	if sum.variant_name != 0 {
+		if e.sum_direct_variant_matches(sum, target_id, resolved_target) {
+			return true
+		}
+		payload := *sum.payload
+		if payload is SumValue {
+			if e.sum_should_recurse_into_payload(sum, payload, target_id) {
+				return e.value_matches_type_name(payload, target_id)
+			}
+			return false
+		}
+		if e.sum_type_has_direct_variant_nominal(sum.type_name, sum.variant_name) {
+			return false
+		}
+	}
+	if e.is_interface_type_name(resolved_target) {
+		if sum.variant_name != 0 && !e.runtime_type_matches_target(sum.variant_name, resolved_target)
+			&& e.sum_type_has_direct_variant(sum.type_name, sum.variant_name) {
+			return false
+		}
+	}
+	return (sum.variant_name != 0 && e.runtime_type_matches_target(sum.variant_name, resolved_target))
+		|| e.value_matches_type_name(*sum.payload, target_id)
+}
+
+fn (e &Eval) value_matches_type_name(value Value, target_name_id u32) bool {
+	name := e.resolve_as_target_type(target_name_id)
+	if name == 0 {
+		return false
+	}
+	if value is ReferenceValue {
+		if !is_reference_type(name) {
+			return false
+		}
+		actual_base := eval_pointer_base_type_id(value.type_name)
+		target_base := eval_pointer_base_type_id(name)
+		if e.runtime_type_matches_target(actual_base, target_base) {
+			return true
+		}
+		return e.is_interface_type_name(target_base)
+			&& e.type_id_implements_interface(actual_base, target_base)
+	}
+	if value is InterfaceValue {
+		if e.is_interface_type_name(name) {
+			return e.runtime_type_matches_target(value.type_name, name)
+				|| e.type_id_implements_interface(value.concrete_type, name)
+		}
+		return e.interface_concrete_matches_target(value, target_name_id)
+	}
+	matched := match value {
+		bool { name == flat.source_type_bool }
 		i64 {
-			return name in [flat.source_type_int, flat.source_type_i8, flat.source_type_i16,
+			name in [flat.source_type_int, flat.source_type_i8, flat.source_type_i16,
 				flat.source_type_i32, flat.source_type_i64, flat.source_type_u8, flat.source_type_u16,
 				flat.source_type_u32, flat.source_type_u64, flat.source_type_isize,
-				flat.source_type_uint, flat.source_type_rune, flat.source_type_char]
+				flat.source_type_usize, flat.source_type_uint, flat.source_type_rune,
+				flat.source_type_char]
 		}
-		EnumValue { return e.type_name_matches(value.type_name, name) }
-		f64 { return name in [flat.source_type_f32, flat.source_type_f64] }
-		string { return name == flat.source_type_string }
+		WideInteger { e.runtime_type_matches_target(value.typ, name) }
+		EnumValue { e.runtime_type_matches_target(value.type_name, name) }
+		f64 { name in [flat.source_type_f32, flat.source_type_f64] }
+		string { name == flat.source_type_string }
 		ArrayValue {
-			if name == eval_type_array { return true }
-			if !flat.source_type_shape(name).has(.array_type) { return false }
-			return e.type_name_matches(value.elem_type_name, flat.source_type_syntax(name).raw_base())
+			if name == eval_type_array {
+				true
+			} else if value.is_fixed {
+				if value.packed_type != 0 && e.runtime_type_matches_target(value.packed_type, name) {
+					true
+				} else if !is_fixed_array_type_name(name) {
+					false
+				} else {
+					mut len_ok := true
+					if expected_len := e.sizeof_fixed_array_len(fixed_array_len_text(name),
+						e.current_module_name(), []) {
+						len_ok = int(expected_len) == value.array_len()
+					}
+					len_ok && e.runtime_type_matches_target(value.elem_type_name,
+						fixed_array_elem_type_name(name))
+				}
+			} else if !flat.source_type_shape(name).has(.array_type) {
+				false
+			} else {
+				e.runtime_type_matches_target(value.elem_type_name,
+					flat.source_type_syntax(name).raw_base())
+			}
 		}
 		MapValue {
-			if !flat.source_type_shape(name).has(.map_type) { return false }
-			key_type, value_type := split_map_type(name)
-			return e.type_name_matches(value.key_type_name, key_type)
-				&& e.type_name_matches(value.value_type_name, value_type)
+			if !flat.source_type_shape(name).has(.map_type) {
+				false
+			} else {
+				key_type, value_type := split_map_type(name)
+				e.runtime_type_matches_target(value.key_type_name, key_type)
+					&& e.runtime_type_matches_target(value.value_type_name, value_type)
+			}
 		}
-		StructValue { return e.type_name_matches(value.type_name, name) }
+		StructValue {
+			if value.wrapper == .option && flat.source_type_shape(name).has(.option_type) {
+				state := value.fields['state'] or { Value(i64(0)) }
+				if state is i64 && state != 0 {
+					true
+				} else if data := value.fields['data'] {
+					e.value_matches_type_name(data, flat.source_type_syntax(name).raw_base())
+				} else {
+					true
+				}
+			} else if value.wrapper == .result && flat.source_type_shape(name).has(.result_type) {
+				is_err := value.fields['is_error'] or { Value(false) }
+				if is_err is bool && is_err {
+					true
+				} else if data := value.fields['data'] {
+					e.value_matches_type_name(data, flat.source_type_syntax(name).raw_base())
+				} else {
+					true
+				}
+			} else {
+				e.runtime_type_matches_target(value.type_name, name)
+			}
+		}
 		SumValue {
-			return e.type_name_matches(value.type_name, name)
-				|| e.type_name_matches(value.variant_name, name)
-				|| e.value_matches_type_name(value.payload, name)
+			e.runtime_type_matches_target(value.type_name, name)
+				|| e.sum_variant_matches_target(value, target_name_id)
 		}
-		TypeValue { return name in [eval_type_type, eval_type_types_type] }
-		else { return false }
+		FnValue {
+			actual_fn := e.fn_value_type_id(value)
+			target_fn := e.canonical_fn_type_id(name, e.current_module_name())
+			actual_fn != 0 && actual_fn == target_fn
+		}
+		TypeValue { name in [eval_type_type, eval_type_types_type] }
+		else { false }
 	}
+	if matched {
+		return true
+	}
+	if value !is SumValue && e.is_interface_type_name(name) {
+		return e.type_id_implements_interface(e.runtime_type_id(value), name)
+	}
+	return false
 }
 
 fn (e &Eval) type_name_matches(actual_id u32, expected_id u32) bool {
@@ -8324,6 +9343,9 @@ fn (e &Eval) value_string(value Value) string {
 		SumValue {
 			return e.value_string(value.payload)
 		}
+		InterfaceValue {
+			return e.value_string(*value.payload)
+		}
 		TupleValue {
 			return value.values.map(e.value_string(it)).join(', ')
 		}
@@ -8366,6 +9388,9 @@ fn (mut e Eval) display_string(value Value) !string {
 		}
 		SumValue {
 			return e.display_string(value.payload)
+		}
+		InterfaceValue {
+			return e.display_string(*value.payload)
 		}
 		TupleValue {
 			mut parts := []string{cap: value.values.len}
@@ -8457,6 +9482,7 @@ fn (e &Eval) runtime_type_name(value Value) string {
 		RangeValue { return 'range' }
 		StructValue { return value.type_name_text() }
 		SumValue { return value.type_name_text() }
+		InterfaceValue { return flat.source_type_name(value.type_name) }
 		TupleValue { return 'tuple' }
 		TypeValue { return value.name_text() }
 		FnValue { return 'fn' }
@@ -8489,9 +9515,13 @@ fn (e &Eval) runtime_type_id(value Value) u32 {
 		RangeValue { eval_type_range }
 		StructValue { value.type_name }
 		SumValue { value.type_name }
+		InterfaceValue { value.type_name }
 		TupleValue { eval_type_tuple }
 		TypeValue { value.name }
-		FnValue { eval_type_fn }
+		FnValue {
+			sig := e.fn_value_type_id(value)
+			if sig != 0 { sig } else { eval_type_fn }
+		}
 	}
 }
 

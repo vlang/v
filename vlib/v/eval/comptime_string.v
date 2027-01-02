@@ -163,7 +163,7 @@ fn (mut e Eval) comptime_string_value(value Value, typ u32, context ComptimeStri
 		}
 		text := e.comptime_string(value, underlying, .plain, parents, depth + 1)!
 		if !map_scalar && (context == .struct_field || value is ArrayValue || value is MapValue
-			|| value is StructValue || value is SumValue) {
+			|| value is StructValue || value is SumValue || value is InterfaceValue) {
 			return comptime_string_wrap('${comptime_string_display_name(typ)}(', text, ')')
 		}
 		return text
@@ -173,12 +173,13 @@ fn (mut e Eval) comptime_string_value(value Value, typ u32, context ComptimeStri
 		checker.cur_module = e.current_module_name()
 		checker.cur_file = e.current_file_name()
 		if checker.parse_type(typ) is vtypes.Interface {
-			if value is VoidValue { return 'nil' }
-			actual := comptime_nominal_value_type(value)
+			inner := if value is InterfaceValue { *value.payload } else { value }
+			if inner is VoidValue { return 'nil' }
+			actual := comptime_nominal_value_type(inner)
 			if actual == 0 {
 				return error('vmeta: string conversion of a scalar interface value is not supported at compile time')
 			}
-			text := e.comptime_string(value, actual, .array_element, parents, depth + 1)!
+			text := e.comptime_string(inner, actual, .array_element, parents, depth + 1)!
 			if 'str' in checker.interface_abstract_method_names(typ) { return text }
 			name := flat.source_type_name(flat.source_type_syntax(typ).unqualified())
 			return comptime_string_wrap('${name}(', text, ')')
@@ -260,6 +261,9 @@ fn (mut e Eval) comptime_string_value(value Value, typ u32, context ComptimeStri
 			return out.str()
 		}
 		StructValue { return e.comptime_struct_string(value, parents, depth) }
+		InterfaceValue {
+			return e.comptime_string(*value.payload, value.concrete_type, context, parents, depth + 1)
+		}
 		SumValue {
 			variants := e.sum_types.type_ids(value.type_name) or { []u32{} }
 			mut selected := u32(0)

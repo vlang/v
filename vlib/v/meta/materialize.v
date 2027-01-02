@@ -180,6 +180,10 @@ fn literal(mut a flat.FlatAst, value eval.Value, expected u32, pos token.Pos, de
 			id := literal(mut a, *value.payload, value.variant_name, pos, depth + 1, runner)!
 			return cast(mut a, id, value.type_name, pos)
 		}
+		eval.InterfaceValue {
+			id := literal(mut a, *value.payload, value.concrete_type, pos, depth + 1, runner)!
+			return cast(mut a, id, value.type_name, pos)
+		}
 		eval.TypeValue {
 			return error('vmeta: a type value cannot escape compile-time evaluation')
 		}

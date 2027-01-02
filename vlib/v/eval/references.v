@@ -79,6 +79,9 @@ fn (e &Eval) reference_step_value(value Value, step LvalueStep) !Value {
 		if value is SumValue {
 			return e.reference_step_value(value.payload, step)
 		}
+		if value is InterfaceValue {
+			return e.reference_step_value(value.payload, step)
+		}
 	}
 	return reference_error('v.eval: invalid reference path')
 }

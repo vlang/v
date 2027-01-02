@@ -605,7 +605,7 @@ fn (e &Eval) comptime_cast(value Value, target_type u32, source_type u32) !Value
 		}
 		return Value(e.comptime_integer_cast(i64(u64(value)), target))
 	}
-	return e.cast_value(value, target_type)
+	return e.cast_value_with_source(value, target_type, source_type)
 }
 
 fn (mut e Eval) comptime_display_string(value Value, source_type u32) !string {

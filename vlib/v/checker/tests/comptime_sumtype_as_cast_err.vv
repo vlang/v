@@ -1,0 +1,10 @@
+type Su = int | string
+
+fn text(x Su) string {
+	return x as string
+}
+
+fn main() {
+	println($text('a'))
+	println($text(1))
+}
