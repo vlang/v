@@ -5949,6 +5949,12 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 }
 
 fn (tc &TypeChecker) source_file_declares_bare_fn(name string, file_id int) bool {
+	// The key is only probed, so a short one is spelled in a stack buffer.
+	mut key_buf := [128]u8{}
+	key_len := unsafe { write_int_name_key(&key_buf[0], key_buf.len, file_id, name) }
+	if key_len >= 0 {
+		return unsafe { tos(&key_buf[0], key_len) } in tc.file_bare_fn_names
+	}
 	return '${file_id}\x00${name}' in tc.file_bare_fn_names
 }
 
@@ -10527,6 +10533,12 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 fn (tc &TypeChecker) binding_is_strings_builder(name string) bool {
 	if name == '' || tc.fn_context.node_id < 0 || tc.fn_context.node_id >= tc.a.nodes.len {
 		return false
+	}
+	// The key is only probed, so a short one is spelled in a stack buffer.
+	mut key_buf := [128]u8{}
+	key_len := unsafe { write_int_name_key(&key_buf[0], key_buf.len, tc.fn_context.node_id, name) }
+	if key_len >= 0 {
+		return unsafe { tos(&key_buf[0], key_len) } in tc.strings_builder_bindings
 	}
 	return strings_builder_binding_key(tc.fn_context.node_id, name) in tc.strings_builder_bindings
 }

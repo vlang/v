@@ -261,3 +261,33 @@ fn (tc &TypeChecker) callee_is_mut_receiver_method(name string) bool {
 	}
 	return facts.mut_receiver_state == 2
 }
+
+// write_int_name_key spells `${n}\x00${name}` into the `cap` bytes at `buf`
+// and returns its length, or -1 when it does not fit or `n` is negative. The
+// caller probes a map with it, which needs no string of its own for that.
+@[direct_array_access; unsafe]
+fn write_int_name_key(buf &u8, cap int, n int, name string) int {
+	if n < 0 {
+		return -1
+	}
+	mut digits := 1
+	for rest := n / 10; rest > 0; rest /= 10 {
+		digits++
+	}
+	len := digits + 1 + name.len
+	if len > cap {
+		return -1
+	}
+	unsafe {
+		mut rest := n
+		for i := digits - 1; i >= 0; i-- {
+			buf[i] = u8(`0` + rest % 10)
+			rest /= 10
+		}
+		buf[digits] = 0
+		if name.len > 0 {
+			vmemcpy(buf + digits + 1, name.str, name.len)
+		}
+	}
+	return len
+}
