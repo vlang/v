@@ -1363,3 +1363,26 @@ fn test_server_keep_alive_overrides_connect() {
 		assert negotiated_ping_interval(opts, ack) == time.Duration(seconds) * time.second / 2
 	}
 }
+
+fn test_dial_tcp_read_timeout_follows_the_ping_interval() ! {
+	mut tb := start_broker_for_test()!
+	defer { tb.stop() }
+	for keep_alive, expected in {
+		i64(5 * time.minute): 160 * time.second
+		i64(0):               net.infinite_timeout
+	} {
+		mut client := dial_tcp('127.0.0.1:${tb.broker.port()}', ClientOptions{
+			connect: ConnectOptions{
+				client_id:  'idle'
+				keep_alive: time.Duration(keep_alive)
+			}
+		})!
+		mut conn := client.conn
+		if mut conn is net.TcpConn {
+			assert conn.read_timeout() == expected
+		} else {
+			assert false, 'dial_tcp made no TCP connection'
+		}
+		client.disconnect()!
+	}
+}
