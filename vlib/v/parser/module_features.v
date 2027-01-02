@@ -162,9 +162,12 @@ pub fn (mut p Parser) lower_imported_features() {
 				if decl.kind == .struct_decl { p.collect_range_fields(*decl, '', mut ranges) }
 			}
 		}
+		associates := scope.functions.len != 0 || scope.enums.len != 0
+		// The imported scope has no fields: only its functions can bind an enum array.
+		binds_enum_arrays := associates && scope.returns_fixed_arrays()
 		for i in 0 .. file.children_count {
 			id := p.a.child(file, i)
-			if scope.functions.len != 0 || scope.enums.len != 0 {
+			if associates && (binds_enum_arrays || p.association_may_apply(id, scope)) {
 				mut arrays := map[string]string{}
 				p.associate_expr(id, scope, mut arrays)
 			}
