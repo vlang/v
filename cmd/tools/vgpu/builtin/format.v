@@ -363,7 +363,7 @@ fn format_float(bits u64, format u64) string {
 			text = if precise { general_float(exact, precision) } else { plain_float(shortest) }
 		} else if lower == `e` || (letter == 0 && mantissa != 0
 			&& (exact.point < -4 || exact.point > 6
-			|| (exact.point == 6 && exact.digits >= '999999'))) {
+				|| (exact.point == 6 && exact.digits >= '999999'))) {
 			decimals := if letter != 0 {
 				precision
 			} else if precision > 0 {
@@ -384,7 +384,11 @@ fn format_float(bits u64, format u64) string {
 		}
 	}
 	signs_nan := lower == `e` || (lower == `g` && precise)
-	if negative && (if finite { lower != `g` || precise || bits << (if single { 33 } else { 1 }) != 0 } else { fraction == 0 || signs_nan }) {
+	if negative && (if finite {
+		lower != `g` || precise || bits << (if single { 33 } else { 1 }) != 0
+	} else {
+		fraction == 0 || signs_nan
+	}) {
 		text = '-' + text
 	}
 	if letter >= `A` && letter <= `Z` {

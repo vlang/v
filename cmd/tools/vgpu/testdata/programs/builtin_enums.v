@@ -1,10 +1,33 @@
-enum Color { red green blue }
-enum Num as u8 { a = 3 b = 10 c }
+enum Color {
+	red
+	green
+	blue
+}
+
+enum Num as u8 {
+	a = 3
+	b = 10
+	c
+}
+
 @[flag]
-enum Perm { read write exec }
-struct S { k Color p Perm mut: m Color }
+enum Perm {
+	read
+	write
+	exec
+}
+
+struct S {
+	k Color
+	p Perm
+mut:
+	m Color
+}
+
 fn (c Color) next() Color { return unsafe { Color((int(c) + 1) % 3) } }
+
 fn allow(p Perm) bool { return p.has(.exec) }
+
 fn case0() {
 	c := Color.green
 	n := 2

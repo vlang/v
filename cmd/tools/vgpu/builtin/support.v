@@ -15,34 +15,49 @@ fn C.atomic_load_ptr(ptr voidptr) voidptr
 fn C.pthread_threadid_np(thread voidptr, id &u64) i32
 fn C._NSGetEnviron() voidptr
 fn C.write(fd i32, buf voidptr, count uint) isize
+
 @[unsafe]
 fn C.memcpy(dest voidptr, const_src voidptr, n uint) voidptr
+
 @[unsafe]
 fn C.memcmp(const_s1 voidptr, const_s2 voidptr, n uint) i32
+
 @[unsafe]
 fn C.memmove(dest voidptr, const_src voidptr, n uint) voidptr
+
 @[unsafe]
 fn C.memset(str voidptr, c i32, n uint) voidptr
+
 @[unsafe]
 fn C.memchr(str voidptr, c i32, n uint) voidptr
+
 @[unsafe]
 fn C.memmem(haystack voidptr, haystacklen uint, needle voidptr, needlelen uint) voidptr
+
 fn C.calloc(uint, uint) voidptr
 fn C.atoi(&char) i32
+
 @[unsafe]
 fn C.malloc(uint) voidptr
+
 fn C.realloc(a voidptr, b uint) voidptr
 fn C.free(ptr voidptr)
+
 @[unsafe]
 fn C.mmap(addr_length voidptr, length uint, prot i32, flags i32, fd i32, offset C.ptrdiff_t) voidptr
+
 @[unsafe]
 fn C.munmap(addr_length voidptr, len uint) i32
+
 @[unsafe]
 fn C.mprotect(addr_length voidptr, len uint, prot i32) i32
+
 fn C.aligned_alloc(align uint, size uint) voidptr
 fn C.exit(code i32)
+
 @[unsafe]
 fn C.strlen(const_s &char) uint
+
 fn C.popen(c &char, t &char) voidptr
 fn C.proc_pidpath(i32, voidptr, i32) i32
 fn C.realpath(const_path &char, resolved_path &char) &char
@@ -50,12 +65,16 @@ fn C.chmod(path &char, mode u32) i32
 fn C.printf(const_format &char, opt ...voidptr) i32
 fn C.dprintf(fd i32, const_format &char, opt ...voidptr) i32
 fn C.fprintf(fstream &C.FILE, const_format &char, opt ...voidptr) i32
+
 @[unsafe]
 fn C.sprintf(str &char, const_format &char, opt ...voidptr) i32
+
 @[unsafe]
 fn C.snprintf(str &char, size uint, const_format &char, opt ...voidptr) i32
+
 @[unsafe]
 fn C.sscanf(str &char, const_format &char, opt ...voidptr) i32
+
 fn C.puts(const_msg &char) i32
 fn C.fputs(msg &char, fstream &C.FILE) i32
 fn C.fflush(fstream &C.FILE) i32
@@ -67,27 +86,37 @@ fn C.fclose(stream &C.FILE) i32
 fn C.pclose(stream &C.FILE) i32
 fn C.open(path &char, flags i32, mode ...int) i32
 fn C.close(fd i32) i32
+
 @[unsafe]
 fn C.strrchr(s &char, c i32) &char
+
 @[unsafe]
 fn C.strchr(s &char, c i32) &char
+
 @[unsafe]
 fn C.strstr(const_haystack &char, const_needle &char) &char
+
 fn C.getpid() i32
 fn C.getuid() i32
 fn C.geteuid() i32
+
 @[unsafe]
 fn C.system(cmd &char) i32
+
 fn C.execve(cmd_path &char, args voidptr, envs voidptr) i32
 fn C.execvp(cmd_path &char, args &&char) i32
+
 @[unsafe]
 fn C.strcmp(const_s1 &char, const_s2 &char) i32
+
 fn C.fork() i32
 fn C.wait(status &int) i32
 fn C.waitpid(pid i32, status &int, options i32) i32
 fn C.kill(pid i32, sig i32) i32
+
 @[unsafe]
 fn C.setenv(const_name &char, const_value &char, overwrite i32) i32
+
 fn C.unsetenv(&char) i32
 fn C.access(path &char, amode i32) i32
 fn C.remove(filename &char) i32
@@ -95,8 +124,10 @@ fn C.rmdir(path &char) i32
 fn C.chdir(path &char) i32
 fn C.rewind(stream &C.FILE) i32
 fn C.ftell(&C.FILE) C.ptrdiff_t
+
 @[unsafe]
 fn C.stat(path &char, buf voidptr) i32
+
 fn C.lstat(path &char, buf &C.stat) i32
 fn C.rename(old_filename &char, new_filename &char) i32
 fn C.fgets(str &char, n i32, stream &C.FILE) &char
@@ -108,8 +139,10 @@ fn C.sleep(seconds u32) u32
 fn C.usleep(usec u32) i32
 fn C.opendir(path &char) &C.DIR
 fn C.closedir(dirp &C.DIR) i32
+
 @[unsafe]
 fn C.mkdir(path &char, mode u32) i32
+
 fn C.rand() i32
 fn C.srand(seed u32)
 fn C.atof(str &char) f64
@@ -118,18 +151,25 @@ fn C.toupper(c i32) i32
 fn C.isspace(c i32) i32
 fn C.getchar() i32
 fn C.putchar(i32) i32
+
 @[unsafe]
 fn C.strdup(s &char) &char
+
 @[unsafe]
 fn C.strncasecmp(s &char, s2 &char, n i32) i32
+
 @[unsafe]
 fn C.strcasecmp(s &char, s2 &char) i32
+
 @[unsafe]
 fn C.strncmp(s &char, s2 &char, n uint) i32
+
 fn C.strerror(i32) &char
 fn C.isatty(fd i32) i32
+
 @[unsafe]
 fn C.sysctl(name &i32, namelen u32, oldp voidptr, oldlenp voidptr, newp voidptr, newlen uint) i32
+
 fn C.pthread_create(thread voidptr, attr voidptr, start_routine voidptr, arg voidptr) i32
 fn C.pthread_join(thread voidptr, retval voidptr) i32
 fn C.pthread_attr_init(attr voidptr) i32
@@ -149,10 +189,13 @@ fn C.pipe(pipefds &i32) i32
 fn C.dup2(oldfd i32, newfd i32) i32
 fn C.fcntl(fd i32, cmd i32, arg ...voidptr) i32
 fn C._exit(code i32)
+
 @[unsafe]
 fn C.signal(sig i32, handler voidptr) voidptr
+
 @[unsafe]
 fn C.sysconf(name i32) i32
+
 fn C.abort()
 fn C.getenv(const_name &char) &char
 fn C.pow(x f64, y f64) f64

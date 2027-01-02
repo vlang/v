@@ -41,7 +41,13 @@ fn chain(n int) ?int {
 	defer {
 		println('left ${n}')
 	}
-	return if n > 2 { none } else if n == 1 { n * 10 } else { opt(n) }
+	return if n > 2 {
+		none
+	} else if n == 1 {
+		n * 10
+	} else {
+		opt(n)
+	}
 }
 
 fn never(n int) ?int {
@@ -65,11 +71,23 @@ fn name(s string) !&Item {
 }
 
 fn list(n int) ?[]string {
-	return if n > 1 { ['a', 'b'] } else if n == 1 { [] } else { none }
+	return if n > 1 {
+		['a', 'b']
+	} else if n == 1 {
+		[]
+	} else {
+		none
+	}
 }
 
 fn both(n int) !int {
-	return if n > 1 { res(n) } else if n == 1 { error('one') } else { res(n + 7)! }
+	return if n > 1 {
+		res(n)
+	} else if n == 1 {
+		error('one')
+	} else {
+		res(n + 7)!
+	}
 }
 
 fn main() {

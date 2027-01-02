@@ -1,18 +1,51 @@
 type Typ = A | B
-struct A { base &Typ }
-struct B { n int }
-struct H { mut: t Typ r &Typ }
-fn walk(t Typ) int { return match t { A { 1 + walk(t.base) } B { t.n } } }
-fn walk2(t &Typ) int { return match t { A { 10 + walk2(t.base) } B { t.n } } }
+
+struct A {
+	base &Typ
+}
+
+struct B {
+	n int
+}
+
+struct H {
+mut:
+	t Typ
+	r &Typ
+}
+
+fn walk(t Typ) int {
+	return match t {
+		A { 1 + walk(t.base) }
+		B { t.n }
+	}
+}
+
+fn walk2(t &Typ) int {
+	return match t {
+		A { 10 + walk2(t.base) }
+		B { t.n }
+	}
+}
+
 fn mk() &Typ { return &Typ(B{ n: 5 }) }
+
 fn mkv() Typ { return B{ n: 6 } }
+
 fn ret(a A) Typ { return *a.base }
+
 fn retd(a A) Typ { return *a.base }
+
 fn opt(a A) ?Typ { return *a.base }
+
 fn two(n int, t Typ, m int) int { return n + walk(t) + m }
+
 fn vars(ts ...Typ) int { return ts.len }
+
 fn (t Typ) depth() int { return walk(t) }
+
 fn (t &Typ) rdepth() int { return walk(t) }
+
 fn case0() {
 	a := A{ base: mk() }
 	mut h := H{ t: B{ n: 8 }, r: mk() }

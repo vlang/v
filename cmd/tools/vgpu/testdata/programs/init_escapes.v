@@ -1021,7 +1021,7 @@ fn form_225() {
 }
 
 fn form_226() {
-	println('a$b' in ['a$b'])
+	println('a$b' in ['a$b', 'a$b'])
 }
 
 fn form_227() {

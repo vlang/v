@@ -9,7 +9,8 @@ fn by_size(a &Item, b &Item) int {
 }
 
 fn main() {
-	mut items := [Item{'d', 4, 1.5}, Item{'b', 2, 0.5}, Item{'c', 4, 9.0}, Item{'a', 1, 2.0}, Item{'e', 2, 1.0}]
+	mut items := [Item{'d', 4, 1.5}, Item{'b', 2, 0.5}, Item{'c', 4, 9.0}, Item{'a', 1, 2.0},
+		Item{'e', 2, 1.0}]
 	items.sort(a.size < b.size)
 	println(items.map(it.name).join(','))
 	items.sort(a.size > b.size)

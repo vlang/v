@@ -417,7 +417,13 @@ fn vgpu_channel_select_now(words []i64, first int, sends int, values []i64, oper
 	all := count > 0 && closed == count
 	if ready >= 0 || all || timeout <= 0 {
 		vgpu_unlock_channels()
-		wait.finish(if ready >= 0 { ready } else if all { vgpu_all_closed } else { vgpu_timed_out },
+		wait.finish(if ready >= 0 {
+			ready
+		} else if all {
+			vgpu_all_closed
+		} else {
+			vgpu_timed_out
+		},
 			0, false)
 		return true
 	}

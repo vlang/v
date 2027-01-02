@@ -3,26 +3,32 @@ mut:
 	items []int
 	names []string
 }
+
 struct Outer {
 mut:
 	box Box
-	by map[string][]string
+	by  map[string][]string
 }
+
 const order = [3, 1, 2]
+
 fn take(xs []int) []int {
 	mut ys := xs.clone()
 	ys.sort()
 	return ys
 }
+
 fn edit(mut xs []int) {
 	xs.sort(a > b)
 }
+
 fn edit_box(mut o Outer) {
 	o.box.items.sort()
 	o.box.items.reverse_in_place()
 	o.by['a'].sort()
 	o.by.delete('b')
 }
+
 fn main() {
 	a := [3, 1, 2]
 	mut b := a.clone()
@@ -36,7 +42,7 @@ fn main() {
 		box: Box{
 			items: [9, 7, 8]
 		}
-		by: by.move()
+		by:  by.move()
 	}
 	edit_box(mut o)
 	println(o.box.items.map(it.str()).join(','))

@@ -329,17 +329,22 @@ fn form_35() {
 }
 
 fn form_36() {
-	h := H{ m: {
-		'a': 1
-	} }
+	h := H{
+		m: {
+			'a': 1
+		}
+	}
 	show(h.m)
 	println(h.n[1])
 }
 
 fn form_37() {
-	h := H{ m: {
-		'a': 1
-	}, n: {} }
+	h := H{
+		m: {
+			'a': 1
+		}
+		n: {}
+	}
 	show(h.m)
 	println(h.n.len)
 }

@@ -114,7 +114,7 @@ fn check_6() {
 	println(Foo{1, 'a'} in [Foo{2, 'a'}, Foo{1, 'a'}])
 	println(Foo{1, 'a'} in []Foo{})
 	println(true in [false, true])
-	println(true in [false])
+	println(true in [false, false])
 	println(Any('x') in [Any(1), Any('x')])
 	println([1] in [[2], [1]])
 	println(`a` in [`b`, `a`])
