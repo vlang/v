@@ -2,6 +2,8 @@ import os
 
 const cone_root = os.join_path(os.vtmp_dir(), 'v_driver_cones_${os.getpid()}')
 const cone_project = os.join_path(cone_root, 'project')
+// A Windows file name cannot contain a tab.
+const odd_dir = $if windows { 'with space and no tab' } $else { 'with space\tand tab' }
 
 // ConeAnswer is the parsed output of `-print-v-files-manifest`, by manifest line.
 struct ConeAnswer {
@@ -34,8 +36,8 @@ fn testsuite_begin() {
 		"fn test_x() {\n\tassert \$embed_file('data.txt').to_string() == 'data'\n}\n")
 	write_cone_source('runtime_test.v',
 		'fn test_x() {\n\tch := chan int{cap: 1}\n\tch <- 1\n\tx := <-ch\n\tf := fn [x] () int {\n\t\treturn x\n\t}\n\tassert f() == 1\n}\n')
-	write_cone_source('with space\tand tab/d/d.v', 'module d\n\npub fn v() int {\n\treturn 1\n}\n')
-	write_cone_source('with space\tand tab/d_test.v',
+	write_cone_source('${odd_dir}/d/d.v', 'module d\n\npub fn v() int {\n\treturn 1\n}\n')
+	write_cone_source('${odd_dir}/d_test.v',
 		'import d\n\nfn test_x() {\n\tassert d.v() == 1\n}\n')
 	write_cone_source('search_test.v',
 		'import outside\n\nfn test_x() {\n\tassert outside.v() == 1\n}\n')
@@ -239,10 +241,10 @@ fn test_relative_symlinked_and_odd_paths() {
 	}
 	os.chdir(cone_project)!
 	relative := assert_covers_exact_cones(['indirect_test.v', os.join_path('inside', 'm_test.v'),
-		'./with space\tand tab/d_test.v'], [])
+		'./${odd_dir}/d_test.v'], [])
 	assert cone_file('b/b.v') in relative.cones[1]
 	assert cone_file('inside/m.v') in relative.cones[2]
-	assert cone_file('with space\tand tab/d/d.v') in relative.cones[3]
+	assert cone_file('${odd_dir}/d/d.v') in relative.cones[3]
 	link := os.join_path(cone_root, 'linked')
 	os.symlink(cone_project, link) or { return }
 	linked := assert_covers_exact_cones([os.join_path(link, 'indirect_test.v')], [])
