@@ -7469,12 +7469,14 @@ fn (c &CallCollector) checked_local_bindings(root &flat.Node, cur_module string,
 		ident_names: names
 	}
 	mut ident_names_owned := false
-	mut bindings := map[string]bool{}
+	// The nodes that bound a name so far. Only a binding of a sum type asks whether
+	// its name was bound before: that searches this list, and no name is hashed.
+	mut binders := []flat.NodeId{cap: int(root.children_count)}
 	mut param_index := 0
 	for i in 0 .. root.children_count {
 		param := c.a.child_node(root, i)
 		if param.kind != .param || param.value.len == 0 { continue }
-		bindings[param.value] = true
+		binders << c.a.child(root, i)
 		result.type_names.set_id(param.value, u32(0))
 		if param_index < params.len && markused_direct_sum_type(params[param_index]) {
 			result.sum_types[param.value] = c.tc.semantic_type_id(params[param_index]) or { return none }
@@ -7526,12 +7528,12 @@ fn (c &CallCollector) checked_local_bindings(root &flat.Node, cur_module string,
 					return none
 				}
 				if markused_direct_sum_type(typ) {
-					if binding.value in bindings { return none }
+					if markused_name_is_bound(c.a, binders, binding.value) { return none }
 					result.sum_types[binding.value] = c.tc.semantic_type_id(typ) or { return none }
 				} else if binding.value in result.sum_types {
 					return none
 				}
-				bindings[binding.value] = true
+				binders << binding_id
 				loop_names[binding.value] = true
 				if !result.ident_names[binding.value] {
 					if !ident_names_owned {
@@ -7569,12 +7571,12 @@ fn (c &CallCollector) checked_local_bindings(root &flat.Node, cur_module string,
 					return none
 				}
 				if markused_direct_sum_type(typ) {
-					if lhs.value in bindings { return none }
+					if markused_name_is_bound(c.a, binders, lhs.value) { return none }
 					result.sum_types[lhs.value] = c.tc.semantic_type_id(typ) or { return none }
 				} else if lhs.value in result.sum_types {
 					return none
 				}
-				bindings[lhs.value] = true
+				binders << lhs_id
 				if outer {
 					if result.type_names.contains(lhs.value) {
 						return none
@@ -7625,6 +7627,17 @@ fn (c &CallCollector) checked_local_bindings(root &flat.Node, cur_module string,
 		}
 	}
 	return result
+}
+
+// markused_name_is_bound reports whether one of the binder nodes has this name.
+@[direct_array_access]
+fn markused_name_is_bound(a &flat.FlatAst, binders []flat.NodeId, name string) bool {
+	for id in binders {
+		if a.node(id).value == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Intern only receiver types actually queried by call collection. Validation
