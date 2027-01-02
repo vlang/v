@@ -26,8 +26,8 @@ fn test_match_variant_clones_remain_independent_across_storage_growth() {
 	})
 	tc := types.TypeChecker.new(&a)
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
-	first := t.instantiate_match_variant_body(root, 'subject', '', flat.source_type_id('First'), true)
-	second := t.instantiate_match_variant_body(root, 'subject', '', flat.source_type_id('Second'), true)
+	first := t.instantiate_match_variant_body(root, 'subject', '', flat.source_type_id('First'), true, '')
+	second := t.instantiate_match_variant_body(root, 'subject', '', flat.source_type_id('Second'), true, '')
 	roots := [root, first, second]
 	expected := ['subject', 'First', 'Second']
 	mut seen := map[flat.NodeId]bool{}
@@ -46,7 +46,7 @@ fn test_match_variant_clones_remain_independent_across_storage_growth() {
 	assert a.node(leaf).typ == 0
 	node_count := a.nodes.len
 	child_count := a.children.len
-	last := t.instantiate_match_variant_body(root, 'subject', '', flat.source_type_id('Last'), false)
+	last := t.instantiate_match_variant_body(root, 'subject', '', flat.source_type_id('Last'), false, '')
 	assert last == root
 	assert a.nodes.len == node_count
 	assert a.children.len == child_count
