@@ -126,7 +126,8 @@ fn check_print_args() {
 // A fresh string passed straight to a print builtin is freed after the call: a
 // `.str()` temporary of a number, an interpolation, a concatenation or a clone.
 // Printing the parameter leaves it alive. Returning it through id creates a
-// separate string that must be freed after printing.
+// separate string that must be freed after printing, and so does `b.str()`, which
+// returns a copy of a field.
 fn test_autofree_frees_fresh_print_args() {
 	for i, out in run_argument_trace_case('print')! {
 		mode := argument_modes[i]
@@ -134,7 +135,7 @@ fn test_autofree_frees_fresh_print_args() {
 		for region, expected in {
 			'ints':          4
 			'strings':       4
-			'borrowed':      0
+			'borrowed':      1
 			'returned_copy': 1
 			'loop':          3
 		} {

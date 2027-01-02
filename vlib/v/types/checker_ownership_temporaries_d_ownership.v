@@ -3174,6 +3174,57 @@ fn ownership_field_is_plain_number(typ Type) bool {
 	}
 }
 
+// ownership_field_return_key is the key in fresh_string_returns of a function that
+// ownership_prescan_returns_only_fields accepts.
+fn ownership_field_return_key(fn_name string) string {
+	return '${fn_name}\x01field'
+}
+
+// ownership_call_returns_new_string reports a call of a function whose every return gives a
+// literal or a field of a parameter, as in `return p.name`. The return copies the field, so the
+// parameters keep their own storage.
+fn (tc &TypeChecker) ownership_call_returns_new_string(id flat.NodeId) bool {
+	source := tc.ownership_unwrap_expr(id)
+	if !tc.autofree_mode || isnil(tc.ownership) || !tc.valid_node_id(source)
+		|| tc.a.node(source).kind != .call || tc.resolve_type(source) !is String {
+		return false
+	}
+	name := tc.resolved_call_name(source) or { return false }
+	return tc.ownership.fresh_string_returns[ownership_field_return_key(tc.fn_ownership_names[name] or {
+		name
+	})]
+}
+
+// ownership_prescan_returns_only_fields reports whether every return of `fn_node` gives a
+// literal or a field of a parameter. A `goto` can reach a return that the checker does not
+// expect to run, and does not copy, so a function with one is not accepted.
+fn (tc &TypeChecker) ownership_prescan_returns_only_fields(fn_node flat.Node) bool {
+	for i in 0 .. fn_node.children_count {
+		if tc.subtree_contains_kind(tc.a.child(&fn_node, i), .goto_stmt) { return false }
+	}
+	mut returns := []flat.NodeId{}
+	tc.ownership_collect_returns(&fn_node, false, mut returns)
+	for value in returns {
+		mut base := tc.ownership_unwrap_expr(value)
+		if !tc.valid_node_id(base) { return false }
+		if tc.a.node(base).kind == .string_literal { continue }
+		if tc.a.node(base).kind != .selector { return false }
+		for tc.valid_node_id(base) && tc.a.node(base).kind == .selector
+			&& tc.a.node(base).children_count == 1 {
+			base = tc.a.child(tc.a.node(base), 0)
+		}
+		if !tc.valid_node_id(base) || tc.a.node(base).kind != .ident { return false }
+		name := tc.a.node(base).value
+		mut is_param := false
+		for i in 0 .. fn_node.children_count {
+			param := tc.a.child_node(&fn_node, i)
+			is_param = is_param || (param.kind == .param && param.value == name)
+		}
+		if !is_param { return false }
+	}
+	return returns.len > 0
+}
+
 // ownership_temporary_call_is_fresh requires a complete, independent result.
 // A fallback must exit or create its own owner.
 pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, spec OwnershipTemporaryCallSpec) bool {
@@ -3214,6 +3265,7 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 		}
 		if tc.ownership_call_result_owned_as_local(source, name) { return true }
 		if tc.ownership_checked_fresh_interface_string(source, name) { return true }
+		if tc.ownership_call_returns_new_string(source) { return true }
 		return (tc.ownership_fn_returns_fresh_owned(name)
 			|| tc.ownership_expr_creates_owned_value(source)
 			|| tc.ownership_fn_returns_fresh_string(name))
@@ -3678,6 +3730,7 @@ pub fn (tc &TypeChecker) ownership_discarded_call_is_owned(id flat.NodeId, name 
 	if isnil(tc.ownership) { return false }
 	if tc.ownership_autofree_array_removal(id) { return true }
 	if name == '' { return false }
+	if tc.ownership_call_returns_new_string(id) { return true }
 	key := tc.fn_ownership_names[name] or { name }
 	st := tc.ownership
 	if st.ownership_fn_returns_param[key].len > 0 || st.ownership_fn_return_params[key].len > 0 {

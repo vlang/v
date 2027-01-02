@@ -6721,6 +6721,9 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 		if has_return && all_fresh {
 			st.own_summaries()
 			st.fresh_string_returns[fn_name] = true
+			if tc.ownership_prescan_returns_only_fields(fn_node) {
+				st.fresh_string_returns[ownership_field_return_key(fn_name)] = true
+			}
 			// A string made over the function's own buffer takes that buffer without a
 			// visible allocation in the return, so the call summary records it here.
 			if wraps_buffer || st.unsafe_view_returns[fn_name] {
@@ -7809,6 +7812,7 @@ fn (mut tc TypeChecker) ownership_prescan_returns_value_param_field(fn_node flat
 	if node.kind != .selector || node.value.len == 0 || node.children_count != 1 {
 		return false
 	}
+	if tc.ownership_prescan_returns_reference_param_string(fn_node, cur) { return true }
 	base := tc.a.child_node(node, 0)
 	if base.kind != .ident || base.value.len == 0 {
 		return false
@@ -7820,6 +7824,29 @@ fn (mut tc TypeChecker) ownership_prescan_returns_value_param_field(fn_node flat
 				&& unalias_type(tc.parse_type(param.typ)) is Struct
 				&& !tc.ownership_decl_is_generic(fn_node)
 		}
+	}
+	return false
+}
+
+// ownership_prescan_returns_reference_param_string reports a return of a string field behind a
+// reference parameter or receiver of `fn_node`, as in `fn (p &Person) name() string { return
+// p.name }`. The struct keeps its string, so the return clones it (see
+// ownership_borrowed_projection_action).
+fn (tc &TypeChecker) ownership_prescan_returns_reference_param_string(fn_node flat.Node, id flat.NodeId) bool {
+	mut base := id
+	for tc.valid_node_id(base) && tc.a.node(base).kind == .selector
+		&& tc.a.node(base).children_count == 1 {
+		base = tc.a.child(tc.a.node(base), 0)
+	}
+	if !tc.valid_node_id(base) || tc.a.node(base).kind != .ident { return false }
+	name := tc.a.node(base).value
+	for i in 0 .. fn_node.children_count {
+		param := tc.a.child_node(&fn_node, i)
+		if param.kind != .param || param.value != name { continue }
+		typ := tc.parse_type(param.typ)
+		if param.is_mut || typ !is Pointer || unalias_type(typ.base_type) !is Struct { return false }
+		value := tc.ownership_prescan_param_value_type(fn_node, id, 0) or { return false }
+		return value is String
 	}
 	return false
 }
@@ -26112,6 +26139,7 @@ pub fn (tc &TypeChecker) ownership_fn_value_returns_owned(id flat.NodeId, enclos
 // ownership_call_result_source_args returns call arguments that the ownership return analysis
 // found may flow into the call result, either directly or into one of its descendants.
 pub fn (mut tc TypeChecker) ownership_call_result_source_args(id flat.NodeId) []flat.NodeId {
+	if tc.ownership_call_returns_new_string(id) { return []flat.NodeId{} }
 	if tc.ownership == unsafe { nil } {
 		return []flat.NodeId{}
 	}
