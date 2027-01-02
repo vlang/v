@@ -18967,6 +18967,25 @@ fn (tc &TypeChecker) ownership_frees_string_argument(decl int) bool {
 	return base.kind == .ident && base.value == param.value
 }
 
+// ownership_autofree_clone_error_message clones the message in `error(message)` if it is a
+// parameter that the caller still owns. The error keeps its message and can outlive the
+// argument of the caller.
+fn (mut tc TypeChecker) ownership_autofree_clone_error_message(id flat.NodeId, node flat.Node) {
+	if node.children_count < 2 || tc.ownership_cur_fn_is_manualfree()
+		|| !tc.ownership_call_is_builtin_error_ctor(id, tc.cur_module) {
+		return
+	}
+	message := tc.call_arg_value(tc.a.child(&node, 1))
+	clean_id := tc.ownership_unwrap_expr(message)
+	if !tc.valid_node_id(clean_id) || !tc.ownership_expr_is_value_param(clean_id)
+		|| unalias_type(tc.resolve_type(clean_id)) !is String {
+		return
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(message)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+}
+
 // ownership_autofree_copy_retained_args copies the string locals and parameters that a call
 // stores without a copy of its own, under -autofree: the value that `insert`, `prepend`,
 // `try_insert`, `try_push` or `push_many` puts in an array or a channel, and an argument of a
@@ -22614,6 +22633,7 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 		tc.ownership_note_array_clear(node)
 		tc.ownership_autofree_clone_insert_value(id, node, info)
 		tc.ownership_autofree_copy_retained_args(id, node, info)
+		tc.ownership_autofree_clone_error_message(id, node)
 		return
 	}
 	mut st := tc.ownership_state()

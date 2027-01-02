@@ -4242,7 +4242,10 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 		return match tc.a.node(message).kind {
 			.string_literal { true }
 			.string_interp { tc.ownership_string_interp_allocates(message) }
-			.ident { tc.ownership_local_error_message_is_fresh(message, path) }
+			.ident {
+				tc.ownership_expr_is_borrowed_projection(message)
+					|| tc.ownership_local_error_message_is_fresh(message, path)
+			}
 			else {
 				tc.ownership_fresh_argument(message, OwnershipTemporaryCallSpec{})
 					&& tc.ownership_call_result_source_args(message).len == 0
