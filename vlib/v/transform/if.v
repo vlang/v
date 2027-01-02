@@ -426,6 +426,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 	value_type := t.optional_base_type(rhs_type)
 
 	tmp_name := t.new_temp(if_guard_temp_prefix)
+	fresh_error := t.call_error_is_fresh(rhs_id)
 	mut rhs_expr, source_clear := t.transform_if_guard_wrapper_source(rhs_id, rhs_type)
 	if !t.is_optional_type_name(t.node_type(rhs_expr)) {
 		rhs_node := t.node_value(rhs_expr)
@@ -484,7 +485,9 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 		t.restore_var_types(saved_var_types.clone())
 		t.restore_heaped_local_state(heaped_state)
 		else_id := t.child(node, 2)
-		else_block = t.transform_if_guard_else_block(else_id, tmp_name, false, tail)
+		else_block = t.transform_if_guard_else_block(else_id, tmp_name, false, tail, fresh_error)
+	} else if fresh_error {
+		else_block = t.make_guard_error_drop(tmp_name, [])
 	}
 	t.merge_guard_smartcasts(smartcasts, then_invalidated)
 	mut expanded := []NodeId{cap: prelude.len + 3}
@@ -532,7 +535,7 @@ fn (mut t Transformer) expand_channel_receive_if_guard(node Node, lhs_name strin
 
 	mut else_block := flat.empty_node
 	if node.children_count >= 3 {
-		else_block = t.transform_if_guard_else_block(t.child(node, 2), channel_name, true, tail)
+		else_block = t.transform_if_guard_else_block(t.child(node, 2), channel_name, true, tail, false)
 	}
 	t.merge_guard_smartcasts(smartcasts, then_invalidated)
 	t.pending_stmts = outer_pending
@@ -600,9 +603,25 @@ fn (t &Transformer) optional_type_name_from_type(typ types.Type) ?u32 {
 	return none
 }
 
+// make_guard_error_drop frees the error of a failed guard whose `else` has no `err`, and then
+// runs `stmts`. The source has no scope for this block.
+fn (mut t Transformer) make_guard_error_drop(tmp_name string, stmts []NodeId) NodeId {
+	err_expr := t.result_error_expr(t.make_ident(tmp_name))
+	if err_expr < 0 { return if stmts.len == 0 { flat.empty_node } else { t.make_block(stmts) } }
+	mut children := [t.make_call_stmt('drop_owned', [err_expr])]
+	children << stmts
+	return t.make_block_skip_scope_drops(children)
+}
+
 // transform_if_guard_else_block transforms transform if guard else block data for transform.
-fn (mut t Transformer) transform_if_guard_else_block(else_id NodeId, err_source string, channel_receive bool, tail GuardReturnTail) NodeId {
-	if t.a.nodes[else_id].kind == .if_expr { return t.guard_else_block(else_id, tail) }
+// `fresh_error` tells that nothing else frees the error of the guard.
+fn (mut t Transformer) transform_if_guard_else_block(else_id NodeId, err_source string, channel_receive bool, tail GuardReturnTail, fresh_error bool) NodeId {
+	if t.a.nodes[else_id].kind == .if_expr {
+		else_block := t.guard_else_block(else_id, tail)
+		if !fresh_error { return else_block }
+		return t.make_guard_error_drop(err_source, [else_block])
+	}
+	drop_err := fresh_error && t.or_err_reads_only(else_id, false)
 	heaped_state := t.save_heaped_local_state()
 	defer {
 		t.restore_heaped_local_state(heaped_state)
@@ -619,6 +638,7 @@ fn (mut t Transformer) transform_if_guard_else_block(else_id NodeId, err_source 
 	staging := t.stage_guard_assignments(error_tail, err_expr >= 0)
 	err_scope := t.enter_implicit_err_scope(err_expr >= 0)
 	t.append_implicit_err_decl(mut children, err_expr)
+	if drop_err && err_expr >= 0 { children << t.make_err_drop_defer() }
 	children << t.guard_else_stmts(else_id, staging.tail)
 	t.leave_implicit_err_scope(err_scope)
 	return t.finish_guard_assignments(t.make_block(children), tail, staging)
@@ -1923,6 +1943,7 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node Node, target_name stri
 	value_type := t.optional_base_type(rhs_type)
 
 	tmp_name := t.new_temp(if_guard_temp_prefix)
+	fresh_error := t.call_error_is_fresh(rhs_id)
 	rhs_expr, source_clear := t.transform_if_guard_wrapper_source(rhs_id, rhs_type)
 	mut result := []NodeId{}
 	t.drain_pending(mut result)
@@ -1968,7 +1989,10 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node Node, target_name stri
 	else_node := t.node_value(else_id)
 	mut err_decls := []NodeId{cap: 1}
 	err_scope := t.enter_implicit_err_scope(has_shape(t.node_type(t.make_ident(tmp_name)), .result_type))
-	t.append_implicit_err_decl(mut err_decls, t.result_error_expr(t.make_ident(tmp_name)))
+	err_expr := t.result_error_expr(t.make_ident(tmp_name))
+	drop_err := fresh_error && err_expr >= 0 && t.or_err_reads_only(else_id, false)
+	t.append_implicit_err_decl(mut err_decls, err_expr)
+	if drop_err { err_decls << t.make_err_drop_defer() }
 	else_block0 := if else_node.kind == .if_expr {
 		t.make_block(t.build_if_value_chain(else_id, target_name, target_type_id))
 	} else {
