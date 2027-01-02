@@ -30123,6 +30123,18 @@ fn (t &Transformer) smartcasts_for_expr(id NodeId) []SmartcastContext {
 	return t.smartcasts_for(t.expr_key(id))
 }
 
+// smartcast_replaces reports whether `inner` tests the same sum type or interface value as
+// `outer`. The value then has the type of `inner`, and not a part of `outer`. An `outer` cast to
+// another interface is kept, since `inner` then reads the converted interface value. A concrete
+// `outer` is replaced, also by an interface, which is converted from the original value.
+fn (t &Transformer) smartcast_replaces(inner SmartcastContext, outer SmartcastContext) bool {
+	sum_id := t.resolve_sum_name(inner.sum_type_name)
+	if t.sum_types.contains(sum_id) { return t.resolve_sum_name(outer.sum_type_name) == sum_id }
+	return inner.sum_type_name == outer.sum_type_name
+		&& t.is_interface_type_name(inner.sum_type_name)
+		&& !t.is_interface_type_name(t.trim_all_pointer_type(outer.variant_name))
+}
+
 // smartcasts_for supports smartcasts for handling for Transformer.
 fn (t &Transformer) smartcasts_for(expr_name string) []SmartcastContext {
 	if expr_name == '' || t.smartcast_stack.len == 0 {
@@ -30140,6 +30152,14 @@ fn (t &Transformer) smartcasts_for(expr_name string) []SmartcastContext {
 				}
 			}
 			if duplicate { continue }
+			// A branch for several types, as in `match a { Cat, Dog { if a is Cat { ... } } }`, is
+			// copied for each type. The inner check tests `a` again, so it replaces the outer one.
+			for i, existing in result {
+				if t.smartcast_replaces(sc, existing) {
+					result = result[..i].clone()
+					break
+				}
+			}
 			if result.len == 0 {
 				result = []SmartcastContext{cap: 1}
 			}
