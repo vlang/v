@@ -14383,7 +14383,7 @@ fn generated_name_is_c_temporary_name(name string) bool {
 // contain `__` or end with `_`: methods `_b` of `a` and `b` of `a_` would both become
 // `a___b`. A type cannot share the name of a builtin function either, because the call
 // `name(x)` would then be parsed as a cast.
-fn (mut tc TypeChecker) check_generated_type_name(node_id flat.NodeId, node flat.Node, pos token.Pos) {
+fn (mut tc TypeChecker) check_generated_type_name(node_id flat.NodeId, node flat.Node) {
 	if !tc.relaxes_identifier_case(node_id) || !tc.should_check_source_name(node_id) {
 		return
 	}
@@ -14413,12 +14413,12 @@ fn (mut tc TypeChecker) check_generated_type_name(node_id flat.NodeId, node flat
 		}
 	}
 	if name.contains('__') {
-		tc.record_error_at(.duplicate_decl, '${identifier} `${name}` cannot contain `__`, V uses it to build C names', node_id, pos)
+		tc.record_error_at(.duplicate_decl, '${identifier} `${name}` cannot contain `__`, V uses it to build C names', node_id, tc.type_declaration_name_pos(node_id))
 	} else if name.ends_with('_') {
-		tc.record_error_at(.duplicate_decl, '${identifier} `${name}` cannot end with `_`, V uses `__` to build the C names of its members', node_id, pos)
+		tc.record_error_at(.duplicate_decl, '${identifier} `${name}` cannot end with `_`, V uses `__` to build the C names of its members', node_id, tc.type_declaration_name_pos(node_id))
 	}
 	if !name.contains('.') && (tc.fn_type_modules[name] or { '' }) == 'builtin' {
-		tc.record_error_at(.duplicate_decl, 'type `${name}` has the same name as a builtin function', node_id, pos)
+		tc.record_error_at(.duplicate_decl, 'type `${name}` has the same name as a builtin function', node_id, tc.type_declaration_name_pos(node_id))
 	}
 }
 
@@ -21934,12 +21934,12 @@ fn (mut tc TypeChecker) check_type_declaration_conflict(node_id flat.NodeId, nod
 	if node.value.starts_with('C.') {
 		return
 	}
-	name_pos := tc.type_declaration_name_pos(node_id)
-	tc.check_generated_type_name(node_id, node, name_pos)
+	// The position of the name is found in the source text: only an error needs it.
+	tc.check_generated_type_name(node_id, node)
 	if node.value == 'IError' && tc.cur_module != 'builtin'
 		&& node.kind in [.struct_decl, .interface_decl] {
 		kind := if node.kind == .struct_decl { 'struct' } else { 'interface' }
-		tc.record_error_at(.duplicate_decl, 'cannot register ${kind} `IError`, it is builtin interface type', node_id, name_pos)
+		tc.record_error_at(.duplicate_decl, 'cannot register ${kind} `IError`, it is builtin interface type', node_id, tc.type_declaration_name_pos(node_id))
 		return
 	}
 	if _ := tc.selective_import_text_candidates(node.value) {
@@ -21949,7 +21949,7 @@ fn (mut tc TypeChecker) check_type_declaration_conflict(node_id flat.NodeId, nod
 			.enum_decl { 'enum' }
 			else { 'alias' }
 		}
-		tc.record_error_at(.duplicate_decl, 'cannot register ${kind} `${node.value}`, this type was already imported', node_id, name_pos)
+		tc.record_error_at(.duplicate_decl, 'cannot register ${kind} `${node.value}`, this type was already imported', node_id, tc.type_declaration_name_pos(node_id))
 		return
 	}
 	previous_id := tc.type_declaration_before(node_id, node.value) or { flat.NodeId(-1) }
@@ -21980,7 +21980,7 @@ fn (mut tc TypeChecker) check_type_declaration_conflict(node_id flat.NodeId, nod
 	} else if node.kind == .enum_decl && !is_builtin_collision {
 		tc.enum_declaration_diagnostic_pos(node_id)
 	} else {
-		name_pos
+		tc.type_declaration_name_pos(node_id)
 	}
 	message := 'cannot register ${kind} `${name}`, another type with this name exists'
 	if node.kind == .struct_decl && has_previous {
