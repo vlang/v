@@ -3197,6 +3197,7 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 		if spec.name != '' && spec.call == source {
 			return tc.ownership_specialized_temporary_call_is_fresh(source, spec)
 		}
+		if tc.ownership_container_clone_is_fresh(source) { return true }
 		if tc.ownership_type_requires_destruction(tc.resolve_type(source))
 			&& tc.ownership_call_result_source_args(source).len == 0
 			&& (tc.ownership_array_filter_call_is_fresh(source)
@@ -3237,6 +3238,23 @@ fn (tc &TypeChecker) ownership_call_result_owned_as_local(id flat.NodeId, name s
 		&& st.ownership_fn_return_descs[owner].len == 0
 		&& tc.ownership_type_requires_destruction(tc.resolve_type(id))
 		&& tc.ownership_call_result_source_args(id).len == 0
+}
+
+// ownership_container_clone_is_fresh reports the call `xs.clone()` of an array or map whose
+// elements have nothing to share after a copy.
+fn (tc &TypeChecker) ownership_container_clone_is_fresh(id flat.NodeId) bool {
+	node := tc.a.node(id)
+	if !tc.autofree_mode || node.children_count != 1 { return false }
+	callee := tc.a.child_node(node, 0)
+	if callee.kind != .selector || callee.value != 'clone' || callee.children_count != 1 {
+		return false
+	}
+	typ := unwrap_pointer(tc.resolve_type(tc.a.child(callee, 0)))
+	if typ !is Array && typ !is Map { return false }
+	mut seen := map[u32]bool{}
+	return tc.ownership_type_requires_destruction(typ)
+		&& tc.ownership_default_clone_missing_method(typ) == none
+		&& tc.ownership_copy_has_independent_storage(typ, mut seen)
 }
 
 // The transformer supplies the exact specialization identity, never an inferred

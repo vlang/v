@@ -39,11 +39,17 @@ fn (mut t Transformer) replace_autofree_projection_root(id NodeId, root NodeId, 
 }
 
 fn (mut t Transformer) lower_autofree_temporary_projection(id NodeId) ?NodeId {
+	return t.lower_autofree_copied_projection(id, false)
+}
+
+// lower_autofree_copied_projection is lower_autofree_temporary_projection. With `is_cloned`, the
+// source has an explicit `.clone()` of the projection.
+fn (mut t Transformer) lower_autofree_copied_projection(id NodeId, is_cloned bool) ?NodeId {
 	root := t.autofree_temporary_projection_root(id) or { return none }
 	owner_type := t.tc.resolve_type(root).source_type_id()
 	value_type := t.tc.resolve_type(id).source_type_id()
 	owned := t.tc.ownership_type_requires_destruction(t.tc.parse_type(value_type))
-	if owned && !t.tc.ownership_expr_is_borrowed_projection(id) {
+	if owned && !is_cloned && !t.tc.ownership_expr_is_borrowed_projection(id) {
 		// A transient field is borrowed by its enclosing comparison or call. Only
 		// a checked storage boundary can acquire the independent field clone.
 		return none
@@ -58,6 +64,20 @@ fn (mut t Transformer) lower_autofree_temporary_projection(id NodeId) ?NodeId {
 	}
 	result := t.finish_autofree_call_args(value, value_type, drops)
 	return if owned { t.mark_owned_array_storage_value(result, value_type) } else { result }
+}
+
+// lower_autofree_clone_of_temporary_field lowers `f().items.clone()` of an array or map. It clones
+// the field, and then frees the whole struct that `f` returned, not only the field.
+fn (mut t Transformer) lower_autofree_clone_of_temporary_field(call Node) ?NodeId {
+	if call.children_count != 1 || isnil(t.tc) || !t.tc.autofree_mode { return none }
+	callee := t.child_value(call, 0)
+	if callee.kind != .selector || callee.value != 'clone' || callee.children_count != 1 {
+		return none
+	}
+	field := t.first_child(callee)
+	typ := types.unalias_type(t.tc.resolve_type(field))
+	if typ !is types.Array && typ !is types.Map { return none }
+	return t.lower_autofree_copied_projection(field, true)
 }
 
 // Keep a temporary alive through a borrowing operation, including an early exit

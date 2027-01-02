@@ -13401,6 +13401,7 @@ fn (mut t Transformer) try_lower_builtin_call(_id NodeId, node Node) ?NodeId {
 	if is_selector(method_callee) {
 		if move_call := t.try_lower_move_method_call(_id, node) { return move_call }
 		if channel_call := t.try_lower_channel_method_call(_id, node) { return channel_call }
+		if cloned := t.lower_autofree_clone_of_temporary_field(node) { return cloned }
 		if map_call := t.try_lower_map_method_call(_id, node) { return map_call }
 		if pointer_str_call := t.try_lower_pointer_str_method_call(_id, node) {
 			return pointer_str_call
