@@ -1013,7 +1013,7 @@ fn (t &Transformer) range_loop_var_type_name(low_id NodeId) u32 {
 // are cloned once before the loop, so reassigning it or modifying its aliased backing storage
 // in the body does not change the parts, as with the eager `split`.
 fn (mut t Transformer) lower_split_for_in(node Node, key_id NodeId, val_id NodeId, container_id NodeId) ?[]NodeId {
-	if node.op == .amp || container_id < 0 || isnil(t.tc) || t.tc.autofree_enabled()
+	if node.op == .amp || container_id < 0 || isnil(t.tc) || t.tc.autofree_mode
 		|| t.tc.ownership_type_requires_destruction(t.tc.parse_type(flat.source_type_string)) {
 		return none
 	}

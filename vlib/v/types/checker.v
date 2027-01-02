@@ -902,6 +902,7 @@ mut:
 	pointer_alias_backward_goto_targets      map[string]bool
 	closure_forbidden_captures               map[string]bool
 	local_decl_rhs_by_name                   map[string][]LocalDeclRhs
+	binding_uses                             map[int]&FnBindingUses // by function node, see fn_binding_uses
 	// prealloc/arena scope epoch lint state
 	scope_alloc_locals               map[string]int // local name -> allocation epoch
 	scope_epoch_stack                []int          // open allocation epochs, innermost last
@@ -979,6 +980,7 @@ fn (mut ctx FunctionCheckContext) reset_for_sibling_check() {
 	ctx.pointer_alias_backward_goto_targets.clear()
 	ctx.closure_forbidden_captures.clear()
 	ctx.local_decl_rhs_by_name.clear()
+	ctx.binding_uses.clear()
 	ctx.scope_alloc_locals.clear()
 	ctx.scope_epoch_stack = []int{}
 	ctx.scope_retired_epochs = []int{}
@@ -1044,6 +1046,7 @@ fn clone_function_check_context(src FunctionCheckContext) FunctionCheckContext {
 		pointer_alias_backward_goto_targets:      src.pointer_alias_backward_goto_targets.clone()
 		closure_forbidden_captures:               src.closure_forbidden_captures.clone()
 		local_decl_rhs_by_name:                   src.local_decl_rhs_by_name.clone()
+		binding_uses:                             src.binding_uses.clone()
 		scope_alloc_locals:                       src.scope_alloc_locals.clone()
 		scope_epoch_stack:                        src.scope_epoch_stack.clone()
 		scope_retired_epochs:                     src.scope_retired_epochs.clone()
@@ -1577,6 +1580,7 @@ pub mut:
 	explicit_warns_are_errors     bool
 	notes_are_errors              bool
 	is_prod                       bool
+	arm64_live                    bool
 	cross_target_prefs            &pref.Preferences = unsafe { nil }
 	// orm_schema is the database snapshot behind `-orm-schema`, when it is given.
 	orm_schema                ?orm_schema.Schema
@@ -1754,7 +1758,7 @@ pub mut:
 	// uses resolve V-strict, see check_custom_attribute_uses.
 	attribute_schemas map[string][]AttributeSchema
 	// max_generic_instances is the `-max-generic-instances` cap passed to transform.
-	max_generic_instances u64 = 4096
+	max_generic_instances u64 = 16384
 mut:
 	checked_library_body_count int
 	// Used only by the sequential allocator argument materialization pass.
@@ -2110,6 +2114,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		explicit_warns_are_errors:             tc.explicit_warns_are_errors
 		notes_are_errors:                      tc.notes_are_errors
 		is_prod:                               tc.is_prod
+		arm64_live:                            tc.arm64_live
 		suppress_dump_output:                  tc.suppress_dump_output
 		diagnostic_files:                      tc.diagnostic_files
 		shadow_diagnostic_root:                tc.shadow_diagnostic_root
@@ -7080,7 +7085,8 @@ pub fn (tc &TypeChecker) bare_const_key_is_visible_in_module(key string, module_
 		return true
 	}
 	owner := tc.const_modules[key] or { return true }
-	return owner == 'builtin'
+	// Only the lowering of `T.max_age` names a type constant of main in another module.
+	return owner == 'builtin' || key.contains(flat.type_constant_marker)
 }
 
 // const_key_in_module returns the key of the constant that the bare `name` names in the
@@ -10388,6 +10394,9 @@ mut:
 struct PrivateConstCandidate {
 	index       int
 	file_module string
+	// Found by the member of a type constant alone, which only `T.max_age` in a generic
+	// body names: which type it is called with is not known there.
+	by_member bool
 }
 
 // diagnose_unused_private_declarations reports private declarations that are not reachable from used code.
@@ -10775,6 +10784,12 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 			const_keys[field.value] << key
 			if qname != field.value {
 				const_keys[qname] << key
+			}
+			if _, member := flat.decode_type_constant_name(field.value) {
+				const_keys[member] << PrivateConstCandidate{
+					...key
+					by_member: true
+				}
 			}
 		}
 	}
@@ -21779,11 +21794,6 @@ fn attribute_name_is(raw string, name string) bool {
 	return end - start == name.len && string_bytes_equal_at(raw, start, name)
 }
 
-// autofree_enabled reports whether compatibility autofree lowering is active.
-pub fn (tc &TypeChecker) autofree_enabled() bool {
-	return tc.autofree_mode
-}
-
 // destructor_method_name returns the cleanup method name for owned values:
 // `free` under -autofree, `drop` otherwise. Every pass that roots or emits a
 // destructor uses this single spelling, so the two modes cannot drift apart.
@@ -22104,7 +22114,7 @@ fn (mut tc TypeChecker) check_const_field_values(node flat.Node) {
 				tc.check_generated_value_name(field_id, field.value, 'const name', tc.node_value_diagnostic_pos(field_id))
 			}
 		} else if tc.should_check_source_name(field_id) && !field.value.starts_with('C.')
-			&& field.value != field.value.to_lower() {
+			&& type_constant_member(field.value) != type_constant_member(field.value).to_lower() {
 			tc.record_value_error(.duplicate_decl, 'const names cannot contain uppercase letters, use snake_case instead', field_id)
 		}
 		if tc.has_explicit_import(field.value) {
@@ -22131,6 +22141,13 @@ fn (mut tc TypeChecker) check_const_field_values(node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'overflow in implicit type `int`, use explicit type casting instead', expr_id, tc.a.nodes[int(expr_id)].pos)
 		}
 	}
+}
+
+// type_constant_member returns `max_age` for the constant that holds `User.max_age`, and
+// the name itself for any other constant.
+fn type_constant_member(name string) string {
+	_, member := flat.decode_type_constant_name(name) or { return name }
+	return member
 }
 
 fn (tc &TypeChecker) addressed_fixed_array_const_self_reference(qname string, expr_id flat.NodeId, name string) bool {
@@ -23291,7 +23308,7 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 	if tc.comptime_struct_update_id(body_id) != none || tc.comptime_struct_update_source_pos(node) != none {
 		return
 	}
-	if !is_regular_v_test_file(tc.cur_file)
+	if parts[0] != '_' && !is_regular_v_test_file(tc.cur_file)
 		&& !tc.comptime_subtree_references_var(body_id, parts[0]) {
 		tc.record_warning_at(.unknown_ident, 'unused variable: `${parts[0]}`', _id, tc.source_part_pos(node.pos, '\$for ', parts[0]))
 	}
@@ -23304,7 +23321,7 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 	} else {
 		tc.cur_scope.lookup_id(flat.source_type_id(node.typ_text())) != none
 	}
-	source_is_fn := node.typ_text() in tc.fn_ret_types || tc.qualify_fn_name(node.typ_text()) in tc.fn_ret_types
+	source_is_fn := tc.comptime_for_source_is_fn(node.typ_text())
 	if parts[1] == 'params' && source_is_type && !source_is_fn {
 		tc.record_error_at(.unknown_type, 'iterating over `.params` is supported only for functions, and `${node.typ_text()}` is not a function', _id, tc.comptime_for_source_pos(node))
 		return
@@ -23661,6 +23678,22 @@ fn (tc &TypeChecker) source_part_pos(pos token.Pos, prefix string, part string) 
 	relative := text.index(needle) or { return pos }
 	offset := start + relative + prefix.len
 	return token.new_span(pos.id, offset, offset + part.len)
+}
+
+// comptime_for_source_is_fn reports whether a `$for` source names a function,
+// including a static type method (`Point.at` is registered as `Point@static@at`).
+fn (tc &TypeChecker) comptime_for_source_is_fn(source string) bool {
+	if source in tc.fn_ret_types || tc.qualify_fn_name(source) in tc.fn_ret_types {
+		return true
+	}
+	dot := source.last_index('.') or { return false }
+	receiver := source[..dot]
+	method := source[dot + 1..]
+	if receiver.len == 0 || method.len == 0 {
+		return false
+	}
+	key := flat.encode_static_type_method_name(receiver, method)
+	return key in tc.fn_ret_types || tc.qualify_fn_name(key) in tc.fn_ret_types
 }
 
 // comptime_for_source_is_constant reports whether a `$for` source is a constant or a field of one,
@@ -24126,6 +24159,7 @@ fn (tc &TypeChecker) comptime_static_param_cases(source string) ComptimeStaticVa
 		return ComptimeStaticValueCases{}
 	}
 	mut module_name := ''
+	mut decl_id := -1
 	for idx in tc.top_level_idx {
 		candidate := tc.a.nodes[idx]
 		if candidate.kind == .file {
@@ -24140,24 +24174,36 @@ fn (tc &TypeChecker) comptime_static_param_cases(source string) ComptimeStaticVa
 			continue
 		}
 		candidate_module := if module_name.len > 0 { module_name } else { 'main' }
-		if candidate_module != wanted.module_name || candidate.value != wanted.decl_name {
+		if candidate_module != wanted.module_name {
 			continue
 		}
-		param_start := if tc.fn_has_receiver_param(candidate) { 1 } else { 0 }
-		mut cases := []ComptimeStaticValueCase{}
-		for i in param_start .. candidate.children_count {
-			param := tc.child_of_kind(&candidate, i, .param) or { continue }
-			cases << ComptimeStaticValueCase{
-				name: param.value
-				typ:  param.typ
-			}
+		if candidate.value == wanted.decl_name {
+			decl_id = idx
+			break
 		}
-		return ComptimeStaticValueCases{
-			known: true
-			cases: cases
+		// A receiver method `P.at` wins over a static method `P@static@at` in any declaration order.
+		if decl_id < 0 && candidate.value.contains(flat.static_type_method_name_marker)
+			&& comptime_decl_reflection_name(candidate.value) == wanted.decl_name {
+			decl_id = idx
 		}
 	}
-	return ComptimeStaticValueCases{}
+	if decl_id < 0 {
+		return ComptimeStaticValueCases{}
+	}
+	decl := tc.a.nodes[decl_id]
+	param_start := if tc.fn_has_receiver_param(decl) { 1 } else { 0 }
+	mut cases := []ComptimeStaticValueCase{}
+	for i in param_start .. decl.children_count {
+		param := tc.child_of_kind(&decl, i, .param) or { continue }
+		cases << ComptimeStaticValueCase{
+			name: param.value
+			typ:  param.typ
+		}
+	}
+	return ComptimeStaticValueCases{
+		known: true
+		cases: cases
+	}
 }
 
 fn (tc &TypeChecker) comptime_static_attribute_cases(source string) ComptimeStaticValueCases {
@@ -24180,7 +24226,9 @@ fn (tc &TypeChecker) comptime_static_attribute_cases(source string) ComptimeStat
 			continue
 		}
 		candidate_module := if module_name.len > 0 { module_name } else { 'main' }
-		if candidate_module == wanted.module_name && candidate.value == wanted.decl_name {
+		if candidate_module == wanted.module_name
+			&& (candidate.value == wanted.decl_name
+				|| comptime_decl_reflection_name(candidate.value) == wanted.decl_name) {
 			decl_id = idx
 			break
 		}
@@ -24228,6 +24276,12 @@ fn (tc &TypeChecker) comptime_static_attribute_cases(source string) ComptimeStat
 	return ComptimeStaticValueCases{
 		known: true
 	}
+}
+
+// comptime_decl_reflection_name maps an internal declaration name to the
+// spelling that `$for` reflection loops use (`Point@static@at` -> `Point.at`).
+fn comptime_decl_reflection_name(decl_name string) string {
+	return decl_name.replace(flat.static_type_method_name_marker, '.')
 }
 
 fn comptime_static_method_type_text(param_types []u32, return_type_id u32) u32 {

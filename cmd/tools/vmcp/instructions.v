@@ -30,6 +30,9 @@ pub fn instructions(ws &Workspace) string {
 		'   "does it compile", and it returns records with file, line and column.\n' +
 		'4. `v_test_run` for behaviour. `v_check` will not catch a wrong result.\n' +
 		'   Run `v_affected` first to narrow the suite to the tests a change can reach.\n' +
+		'   `cache: true` reuses earlier passes, but it notices only V sources: change\n' +
+		'   `salt` when a data file or other input changed, and pass\n' +
+		'   `cache_refresh: true` with a rebuilt compiler.\n' +
 		'5. `v_verify` when the code has contracts or an arithmetic boundary: it\n' +
 		'   proves what `v_check` only type-checks. It needs a solver.\n' +
 		'\n' +
@@ -82,7 +85,9 @@ fn workspace_note(ws &Workspace) string {
 	} + '\n'
 	if ws.is_v_checkout {
 		note += "\nThis is the V compiler's own source tree. Changes here affect the\n" +
-			'compiler: rebuild with `./v self` after touching `vlib/v/` or `cmd/v/`.\n'
+			'compiler: build `./v -g -keepc -o ./vnew cmd/v` (never overwrite `./v`),\n' +
+			'then use `./vnew` for all builds and tests. Rebuild before testing\n' +
+			'changes to `vlib/v/`, `cmd/v/`, or core modules.\n'
 	}
 	return note
 }

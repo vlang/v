@@ -27,11 +27,12 @@ pub fn debugger_present() bool {
 					exit(1)
 				}
 			} else {
-				mut status := 0
+				// waitpid(2) stores a C int; an i32 also suits a program that declares it itself.
+				mut status := i32(0)
 				// wait until the child process dies
 				C.waitpid(pid, &status, 0)
 				// check the exit code of the child process check
-				if posix_wait_status_exit_code(status) == 0 {
+				if posix_wait_status_exit_code(int(status)) == 0 {
 					return false
 				} else {
 					return true

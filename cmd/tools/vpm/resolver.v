@@ -30,7 +30,10 @@ mut:
 	candidates  map[string]Module
 	// Reuse checkouts from registered source discovery and retraction checks
 	// when evaluating the corresponding candidate.
-	checkouts   map[string]string
+	checkouts map[string]string
+	// The candidates whose checkout comes from the discovery of an external source, and that
+	// were not chosen yet.
+	unclaimed   map[string]bool
 	exact_refs  map[string][]string
 	paths       []string
 	prefer_lock bool
@@ -202,6 +205,7 @@ fn (mut r Resolver) source(raw string, mut selector VpmInstallServerSelector) !s
 			key := id + '\0' + m.version + '\0'
 			if m.is_external {
 				r.candidates[key] = m
+				r.unclaimed[key] = true
 			} else {
 				// The registry supplies the name. Only a selected checkout needs
 				// a readable manifest, which can differ from the default branch.
@@ -323,6 +327,7 @@ fn requirement_version(raw string) string {
 fn (mut r Resolver) candidate(id string, version string, revision string) !Module {
 	key := id + '\0' + version + '\0' + revision
 	if m := r.candidates[key] {
+		r.unclaimed.delete(key)
 		return m
 	}
 	mut m := r.sources[id]
@@ -336,6 +341,8 @@ fn (mut r Resolver) candidate(id string, version string, revision string) !Modul
 	if checkout := r.checkouts[key] {
 		path = checkout
 		r.checkouts.delete(key)
+	} else if checkout := r.take_source_checkout(id, clone_ref) {
+		path = checkout
 	} else {
 		path = r.candidate_path(key)!
 		r.paths << path
@@ -365,6 +372,27 @@ fn (mut r Resolver) candidate(id string, version string, revision string) !Modul
 	m.installed_version = ''
 	r.candidates[key] = m
 	return m
+}
+
+// take_source_checkout hands over the checkout that the discovery of the source `id` made at the
+// ref `clone_ref`, unless a candidate uses it already. The caller moves it to another revision,
+// so a later candidate for `clone_ref` gets a clone of its own.
+fn (mut r Resolver) take_source_checkout(id string, clone_ref string) ?string {
+	key := id + '\0' + clone_ref + '\0'
+	if clone_ref != r.sources[id].version {
+		return none
+	}
+	if checkout := r.checkouts[key] {
+		r.checkouts.delete(key)
+		return checkout
+	}
+	if key !in r.unclaimed {
+		return none
+	}
+	path := r.candidates[key].tmp_path
+	r.unclaimed.delete(key)
+	r.candidates.delete(key)
+	return path
 }
 
 fn module_satisfies(m Module, constraint string) bool {

@@ -102,8 +102,8 @@ For repairs and contract previews, inspect `edits_verified` separately from `exi
 The original input may still fail. Review proposed preconditions before adopting them.
 For a file in `vlib`, both commands check the edited copy and leave the input unchanged.
 
-If the verifier cannot prove `assert i == n` after `for i < n { i++ }`, `--repair`
-can insert `assert i <= n, 'invariant'` at the start of the loop in the verified copy.
+If the verifier cannot prove `assert i == 1` after `for i > 1 { i-- }`, `--repair`
+can insert `assert i >= 1, 'invariant'` at the start of the loop in the verified copy.
 
 ## Choosing proof obligations
 

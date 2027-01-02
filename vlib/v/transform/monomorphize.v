@@ -629,10 +629,13 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
 	receiver_params := t.generic_receiver_param_names(decl)
 	declaring_receiver := t.generic_method_value_declaring_receiver(receiver_type, decl,
 		module_name) or { GenericMethodValueReceiver{ typ: receiver_type } }
-	mut fixed := t.receiver_fixed_type_args(decl, declaring_receiver.typ)
+	// An alias of a generic struct, `type Names = Holder[string]`, fixes the
+	// receiver's type parameters through its target: `Names` has no arguments.
+	fixed_receiver_type := t.normalize_type_alias_chain(declaring_receiver.typ)
+	mut fixed := t.receiver_fixed_type_args(decl, fixed_receiver_type)
 	if decl.node.children_count > 0 {
 		receiver_param := t.a.child_node(&decl.node, 0)
-		t.infer_generic_receiver_suffix_args(receiver_param.typ, declaring_receiver.typ, mut fixed)
+		t.infer_generic_receiver_suffix_args(receiver_param.typ, fixed_receiver_type, mut fixed)
 	}
 	explicit := normalize_generic_args(type_args, module_name)
 	own := param_names.filter(it !in receiver_params)
@@ -2209,7 +2212,7 @@ fn (t &Transformer) unchecked_library_box_nodes() []bool {
 		return []bool{}
 	}
 	if isnil(t.tc) || !t.skip_generics || t.building_v || !t.tc.skips_library_bodies
-		|| t.tc.autofree_enabled() || t.tc.top_level_idx.len == 0
+		|| t.tc.autofree_mode || t.tc.top_level_idx.len == 0
 		|| t.tc.top_level_idx_nodes_len != t.a.nodes.len {
 		return []bool{}
 	}
@@ -12139,6 +12142,10 @@ fn (mut t Transformer) clone_generic_node_from(source_id NodeId, node Node, args
 			}
 		}
 	}
+	if constant := t.cloned_type_constant(source_id, node, args_ids) {
+		return constant
+	}
+	if is_call(node) { t.cloned_callee = t.first_child(node) }
 	// Evaluate `$if` guards that become decidable once the generic args are
 	// substituted, cloning only the taken branch. Cloning dead branches would
 	// leave their nodes in the flat arena where the monomorphize call-site scan
@@ -13756,6 +13763,43 @@ fn (mut t Transformer) retarget_cloned_generic_fn_value(node Node, children []No
 		return id
 	}
 	return none
+}
+
+// cloned_type_constant resolves `T.max_age` to the constant of the concrete type.
+fn (mut t Transformer) cloned_type_constant(source_id NodeId, node Node, args_ids []u32) ?NodeId {
+	if !is_selector(node) || node.children_count != 1 || isnil(t.tc) { return none }
+	base := t.child_value(node, 0)
+	if base.kind != .ident || !is_generic_fn_placeholder_name(base.value_text()) { return none }
+	idx := t.active_generic_param_index(base.value_text())
+	if idx < 0 || idx >= args_ids.len { return none }
+	owner := t.resolve_substituted_type_text(t.subst_type(args_ids[idx], args_ids))
+	for type_name in t.static_assoc_type_candidates(owner) {
+		root := generic_receiver_match_base(type_name)
+		base_name := if root == 0 { type_name } else { root }
+		key := flat.encode_type_constant_name(source_type_name(base_name), node.value_text())
+		if typ := t.tc.const_types[key] {
+			id := t.make_ident(key)
+			t.annotate(id, typ.source_type_id())
+			return id
+		}
+	}
+	// The callee of `T.new()` is a static method, which the call itself resolves.
+	if source_id != t.cloned_callee && t.cloning_comptime_for_depth == 0
+		&& node.value_text() !in flat.type_metadata_members && !t.type_has_fn_value(owner, node.value_text()) {
+		t.tc.record_transform_error(source_id, node.pos, 'unknown constant or static method `${base.value_text()}.${node.value_text()}`: `${generic_type_name_display(source_type_name(owner))}` has no `${node.value_text()}`')
+	}
+	return none
+}
+
+// type_has_fn_value reports whether `Type.name` can be a static method or an unbound method.
+fn (t &Transformer) type_has_fn_value(owner u32, name string) bool {
+	for type_name in t.static_assoc_type_candidates(owner) {
+		if t.is_known_fn_name(flat.encode_static_type_method_name(source_type_name(type_name), name))
+			|| t.is_known_fn_name('${source_type_name(type_name)}.${name}') {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut t Transformer) retarget_cloned_static_assoc_call(node Node, mut children []NodeId, args_ids []u32) u32 {

@@ -246,8 +246,16 @@ fn recorded_git_head(git_dir string) ?string {
 		return head
 	}
 	ref := head.trim_string_left('ref: ')
-	if ref == head || !ref.starts_with('refs/heads/') || ref.contains('..')
-		|| ref.contains_any('\\\0\r\n') {
+	if ref == head || !ref.starts_with('refs/heads/') {
+		return none
+	}
+	return recorded_git_ref(git_dir, ref)
+}
+
+// recorded_git_ref returns the object that the full ref name `ref` is recorded at in the files
+// of the git repository folder `git_dir`. For an annotated tag, that is the tag object.
+fn recorded_git_ref(git_dir string, ref string) ?string {
+	if ref.contains('..') || ref.contains_any('\\\0\r\n') {
 		return none
 	}
 	mut id := ''
@@ -266,6 +274,26 @@ fn recorded_git_head(git_dir string) ?string {
 		return id
 	}
 	return none
+}
+
+// head_is_at_tag reports whether the git checkout in `dir` is at the commit of the tag `tag`.
+fn head_is_at_tag(dir string, tag string) bool {
+	head := head_revision(dir)
+	if head == '' || tag == '' {
+		return false
+	}
+	// A lightweight tag names the commit itself. `recorded_git_head` tells whether the files
+	// of this repository can be relied on.
+	git_dir := os.join_path_single(dir, '.git')
+	if recorded_git_head(git_dir) != none {
+		if id := recorded_git_ref(git_dir, 'refs/tags/${tag}') {
+			if id == head {
+				return true
+			}
+		}
+	}
+	res := os.exec(['git', '-C', dir, 'rev-parse', '--verify', 'refs/tags/${tag}^{commit}'])
+	return res.exit_code == 0 && res.output.trim_space() == head
 }
 
 // is_git_object_id reports whether `text` is the full name of a git object: the SHA-1 or
@@ -365,6 +393,9 @@ fn has_git_submodules(dir string) bool {
 
 // git_has_commit reports whether the git checkout in `dir` holds the commit `rev`.
 fn git_has_commit(dir string, rev string) bool {
+	if rev != '' && rev == head_revision(dir) {
+		return true
+	}
 	res := os.exec(['git', '-C', dir, 'cat-file', '-e', '${rev}^{commit}'])
 	return res.exit_code == 0
 }

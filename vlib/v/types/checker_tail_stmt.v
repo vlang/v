@@ -7564,6 +7564,12 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		tc.check_valid_selector(id, node)
 		return
 	}
+	// A generic clone keeps a `T.max_age` that the concrete type does not have, which was
+	// reported when it was cloned.
+	if tc.errors.len > 0 && tc.errors.any(it.kind == .compile_error && it.pos == node.pos) {
+		tc.register_synth_type(id, Type(Unknown{}))
+		return
+	}
 	if node.value == '\$' {
 		tc.check_comptime_field_selector(id, node, '', ComptimeStaticFieldCases{})
 		return
@@ -7675,7 +7681,8 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		if deprecation := tc.deprecated_symbols['${module_name}.${node.value}'] {
 			tc.record_deprecation(id, 'const', deprecation, tc.node_value_diagnostic_pos(id))
 		}
-		if !tc.register_selector_fn_value(id, node) && tc.ident_may_be_type_id(base.source_value_id())
+		is_fn_value := tc.register_selector_fn_value(id, node)
+		if !is_fn_value && tc.ident_may_be_type_id(base.source_value_id())
 			&& !tc.has_active_import(base.value) {
 			alias_id := tc.qualify_type_name(base.source_value_id())
 			if tc.type_aliases.contains(alias_id) && unalias_type(tc.parse_type(alias_id)) is FnType {
@@ -7727,6 +7734,15 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 			display_name := '${tc.diagnostic_module_display_name(module_name)}.${node.value}'
 			message := util.new_suggestion(name, candidates).say('undefined ident: `${display_name}`')
 			tc.record_value_error(.unknown_ident, message, id)
+			tc.register_synth_type(id, builtin_void_type)
+			return
+		}
+		if !is_fn_value && base.value != 'C' && !tc.has_active_import(base.value)
+			&& node.value !in flat.type_metadata_members
+			&& !tc.ident_is_call_callee_or_generic_base(id)
+			&& tc.type_name_known(tc.qualify_type_name(base.source_value_id()))
+			&& tc.resolve_enum_name(base.source_value_id()) == none {
+			tc.record_value_error(.unknown_ident, 'unknown constant or static method `${base.value}.${node.value}`', id)
 			tc.register_synth_type(id, builtin_void_type)
 		}
 		return
@@ -19289,11 +19305,21 @@ fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
 	for arg in syntax.application_args() {
 		arg_id := trimmed_source_type_id(arg)
 		arg_syntax := flat.source_type_syntax(arg_id)
-		preserved_parts << if arg_syntax.named_type() && flat.source_type_syntax(arg_syntax.unqualified()).bare_generic() {
-			arg_syntax.unqualified()
-		} else {
-			arg_id
+		if arg_syntax.named_type() && flat.source_type_syntax(arg_syntax.unqualified()).bare_generic() {
+			preserved_parts << arg_syntax.unqualified()
+			continue
 		}
+		// Qualify the concrete names inside an argument that contains a type
+		// parameter, so `Pair[T, map[Mode]T]` declared in a module keeps that
+		// module's `Mode` and matches `Pair[int, map[mid.Mode]int]` from a caller.
+		// Leave the active type parameters and unknown single-letter placeholders bare.
+		mut leave_params := tc.fn_context.generic_params.clone()
+		for mention in arg_syntax.generic_mentions() {
+			if mention !in leave_params && !tc.is_known_type_text(mention) {
+				leave_params << mention
+			}
+		}
+		preserved_parts << tc.qualify_type_text_impl(arg_id, false, leave_params)
 	}
 	return make_struct_type(flat.source_type_composition(.generic, preserved_parts))
 }
@@ -19427,7 +19453,7 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 		// while preserving unresolved generic placeholders for later substitution.
 		payload_id := syntax.raw_base()
 		payload_type := tc.parse_type(payload_id)
-		payload_name := if payload_type is Unknown {
+		payload_name := if type_contains_unknown(payload_type) {
 			payload_id
 		} else {
 			payload_type.source_type_id()
@@ -20972,8 +20998,17 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			} else {
 				tc.resolve_type(child_id)
 			}
-			if spawn_ret is Unknown && child_node.kind == .call {
+			if child_node.kind == .call && tc.type_contains_open_part(spawn_ret) {
+				// The declared return type of an implicit generic call is open. Checking
+				// the call recorded its specialized type. Before that, the handle type is
+				// unknown, as the type of the call itself is: a bare `thread` is a void
+				// handle, which its users would accept as the final type.
+				declared_generic := generic_semantic_type_has_placeholder(spawn_ret)
+					|| !type_contains_unknown(spawn_ret)
 				spawn_ret = tc.resolve_type(child_id)
+				if declared_generic && tc.type_contains_open_part(spawn_ret) {
+					return unknown_type('unresolved generic spawn result')
+				}
 			}
 			if spawn_ret is Void || spawn_ret is Unknown {
 				return *tc.parse_type(checker_source_thread)
@@ -24112,7 +24147,7 @@ fn top_level_space_index(s string) int {
 
 // fn_type_param_head_is_name supports fn type param head is name handling for types.
 fn fn_type_param_head_is_name(head string, tail string) bool {
-	if head == '' || tail == '' || head.starts_with('fn') || head.starts_with('&') || head.starts_with('[') {
+	if head == '' || tail == '' || head.starts_with('fn') || head.starts_with('&') || head.contains('[') {
 		return false
 	}
 	if head in ['shared', 'atomic', 'chan', 'thread', 'map'] || head.contains('.') || is_builtin_type_name(head) {

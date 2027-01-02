@@ -2191,6 +2191,7 @@ fn (mut g Parser) parse_simple_statement() ! {
 				&& (flat.source_type_name(fastc_trim_pointer_type(resolved_expected_type)) in g.struct_fields || flat.source_type_query(fastc_trim_pointer_type(resolved_expected_type)).has(.c_array_prefix) || flat.source_type_query(fastc_trim_pointer_type(resolved_expected_type)).has(.c_map_prefix) || flat.source_type_query(fastc_trim_pointer_type(resolved_expected_type)).has(.c_fixed_array_prefix)) {
 				assigned_value = '*((${flat.source_type_name(resolved_expected_type)} *)(${value}))'
 			} else if g.selfhost && operator == .assign
+				&& !flat.source_type_query(resolved_expected_type).has(.c_pointer_suffix)
 				&& fastc_fixed_array_element_type(resolved_expected_type) != none
 				&& g.fixed_array_uses_raw_storage(g.last_expression) {
 				// A struct field or global keeps a fixed array as a raw C array; the local
@@ -2198,6 +2199,7 @@ fn (mut g Parser) parse_simple_statement() ! {
 				assigned_value = '*(${flat.source_type_name(resolved_expected_type)} *)(${value})'
 			}
 			if g.selfhost && operator == .assign && is_global
+				&& !flat.source_type_query(resolved_expected_type).has(.c_pointer_suffix)
 				&& fastc_fixed_array_length_id(resolved_expected_type) != none {
 				// Globals use raw C arrays, which cannot be assigned as aggregate values.
 				if g.fixed_array_uses_raw_storage(fastc_strip_paren_tokens(g.last_expression)) {

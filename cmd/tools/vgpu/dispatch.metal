@@ -43,9 +43,13 @@ kernel void layout_object(ARGS, uint group [[threads_per_threadgroup]]) {
             Layout part = chunks[j];
             if (part.failed) {
                 Function f = functions[part.failed-1];
+                // Load the builtin module first, so that the order of the failing
+                // bodies cannot hide its request.
+                for (uint i = 0; i < state->count && f.error != NeedEmbed && f.error != NeedLibrary; i++)
+                    if (functions[i].error == NeedLibrary) f = functions[i];
                 if (f.error == NeedEmbed) request_embed(INPUT, f.pos);
-                else if (f.error == NeedCase) {
-                    // A zero-length import requests the two builtin case sources.
+                else if (f.error == NeedLibrary) {
+                    // A zero-length import requests the sources of the builtin module.
                     // The first file will start with 'module builtin'.
                     object[0] = f.pos;
                     object[1] = 0;

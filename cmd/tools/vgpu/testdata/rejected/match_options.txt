@@ -1,0 +1,15 @@
+fn opt(n int) ?int { if n > 2 { return none } return n }
+fn res(n int) !int { if n > 2 { return error('no') } return n }
+fn add(a int, b int) int { return a + b }
+fn f(x ?int) int { return x or { -1 } }
+fn main() {
+	BODY
+}
+---
+println(add(1, opt(2)))
+println(add(opt(2), 1))
+println(opt(2) + 1)
+println(f(res(1)))
+x := res(1)\nprintln('a')
+x := add(1, opt(1) or { y := 2\n 'a' })\nprintln(x)
+x := opt(1)\nprintln(x + 1)

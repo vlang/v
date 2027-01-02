@@ -519,7 +519,7 @@ fn log_ctx(method http.Method, url string, status int, body string, start_ns i64
 	}
 	ctx.res.status_code = status
 	ctx.res.body = body
-	ctx.access_log_start_ns = start_ns
+	ctx.middleware_start_ns = start_ns
 	if request_id != '' {
 		ctx.res.header.set_custom('X-Request-ID', request_id) or { panic(err) }
 	}
@@ -537,7 +537,7 @@ fn test_access_log_latency_is_end_minus_start() {
 	// The one assertion that touches the real clock: a stamp taken just now
 	// must produce a small non-negative latency, never the -1 unknown.
 	mut ctx := log_ctx(.get, '/page', 200, 'page', 0, '')
-	ctx.access_log_start_ns = i64(time.sys_mono_now())
+	ctx.middleware_start_ns = i64(time.sys_mono_now())
 	line := format_access_log(AccessLogOptions{}, &ctx)
 	assert line.contains('"latency_ms":')
 	assert !line.contains('"latency_ms":-1')
@@ -617,7 +617,7 @@ fn test_access_log_pair_lets_the_request_through() {
 	}) or { panic(err) }
 	assert ctx.res.status_code == int(http.Status.ok)
 	assert ctx.res.body == 'page'
-	assert ctx.access_log_start_ns > 0
+	assert ctx.middleware_start_ns > 0
 }
 
 fn test_access_log_logs_the_size_of_a_served_file() {

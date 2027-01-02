@@ -35,7 +35,13 @@ builtin.
 | Only some files | `VTEST_ONLY='http' v test dir/` |
 | Only some functions | `VTEST_ONLY_FN='test_login' v test dir/` |
 | Only affected tests | `v test --changed[=base] dir/` |
+| Affected by explicit path | `v test --changed-path src/lib.v dir/` |
+| Preview selected tests | `v test --dry-run dir/` |
+| Batch cone computation | `v test --fast-cones --changed dir/` |
 | Reuse passed tests | `v test --cache[=dir] dir/` |
+| Changed, cached only | `v test --changed --cache dir/` |
+| Re-run cached tests | `v test --cache-refresh dir/` |
+| Fix random seed | `v test -seed 42 dir/` |
 | Hide passing tests | `v -silent test dir/` |
 | Timings | `v -stats test dir/` |
 | Line coverage | `v -no-skip-unused -coverage vcov/ test dir/` then `v cover vcov/` |
@@ -192,6 +198,50 @@ real imports. A test whose dependency cone cannot be computed is kept rather
 than skipped, and with nothing changed, nothing runs.
 
 It runs the compiler named by `VEXE` when that is set, and `v` from `PATH` otherwise.
+
+Outside a Git checkout, pass `--changed-path PATH` (repeatable) to name the
+files or directories that changed; `--changed-path` can also be combined with
+`--changed`. Both follow only the V sources that the compiler parses: a change to
+a template, an embedded file or a C header selects no test, so name the tests
+that use it yourself.
+
+Add `--dry-run` to print the test files that would run, one path per line,
+without compiling or running them. It respects `--changed`, `--changed-path`,
+`--cache`, `VTEST_ONLY` and `VTEST_RESUME_DIR`, and leaves out the files that the
+run would skip for their OS suffix or `// vtest build:` line. Notes go to stderr.
+
+To skip tests that already passed, add `--cache` (or `--cache[=dir]` to pick a
+verdict directory). Only passing runs are stored; a failure always re-runs. The
+key holds the compiler path and `v version`, the flags with `VFLAGS`,
+`VTEST_ONLY_FN`, the seed, `VTEST_CACHE_SALT`, the V sources the test file
+compiles and the names of the `.v` files beside them. It also holds how the test
+runs: the timeout (`-timeout`, `VTEST_TIMEOUT`, `VTEST_RUN_TIMEOUT`), the retry of
+timed out tests (`-retry-timeouts`, `VTEST_RETRY_TIMEOUT`), batching
+(`VTEST_NO_BATCH`, `VTEST_BATCH_SIZE`, `VTEST_MODULE_BATCH_SIZE`), `VTEST_NOCACHE`
+and `VTEST_NO_SHARED_V3`. The pass is still reused with `VTEST_NO_BATCH=0` or
+the default timeout spelled out. No other environment variable is part of the key. Combine it with
+`--changed` to rebuild and re-run only what a change can reach:
+
+```bash
+v test --changed --cache dir/      # affected tests, skipping unchanged passes
+v test --cache-refresh dir/        # discard matching verdicts before running
+v test -seed 42 dir/               # pin random inputs (VTEST_SEED is the fallback)
+```
+
+Change `VTEST_CACHE_SALT` whenever an input outside the V sources changes, such
+as a data file or an environment variable the test reads: the cached pass is
+reused otherwise. A compiler rebuilt from the same commit keeps its version, so
+use `--cache-refresh` after a rebuild.
+
+The test builds also share a V3 module cache in `VTMP`, so unchanged modules are
+compiled once per session.
+
+On large trees, add `--fast-cones` to `--changed`, `--changed-path` or `--cache`. All
+dependency cones then come from one `-print-v-files-manifest` compiler process instead
+of one `-print-v-files` process per test file. Each is a superset of the exact cone: it
+follows the imports of every `$if` branch, and always holds modules that the compiler
+can import by itself, such as `sync`, `time` and `os`. A change can select more tests,
+never fewer. Files without such a cone are asked for with `-print-v-files`.
 
 See `references/TROUBLESHOOTING.md` for other causes of tests not running.
 

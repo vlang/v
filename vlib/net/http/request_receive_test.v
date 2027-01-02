@@ -687,7 +687,51 @@ fn test_cookie_jar_store_and_retrieve() {
 	])
 	cs := j.cookies('https://example.com/path')
 	assert cs.len == 2
-	assert j.cookies_header('https://example.com/path') == 'a=1; b=2'
+	assert j.cookies_header('https://example.com/path') == 'b=2; a=1'
+}
+
+// A server that gets two cookies with the same name often takes the first one, so the
+// cookie of the more specific path has to come first (RFC 6265, section 5.4).
+fn test_cookie_jar_sends_longer_paths_first() {
+	mut j := new_cookie_jar()
+	j.set_cookies('https://example.com/', cookie_jar_response_cookies([
+		'theme=light; Path=/',
+		'theme=dark; Path=/admin',
+		'lang=en; Path=/',
+		'theme=blue; Path=/admin/users',
+	]))
+	assert j.cookies_header('https://example.com/') == 'theme=light; lang=en'
+	assert j.cookies_header('https://example.com/admin') == 'theme=dark; theme=light; lang=en'
+	assert j.cookies_header('https://example.com/admin/users') == 'theme=blue; theme=dark; theme=light; lang=en'
+}
+
+// A new value does not change the creation time that decides the order (RFC 6265, section 5.3).
+fn test_cookie_jar_replaced_cookie_keeps_its_place() {
+	mut j := new_cookie_jar()
+	j.set_cookies('https://example.com/', cookie_jar_response_cookies(['a=1', 'b=1']))
+	j.set_cookies('https://example.com/', cookie_jar_response_cookies(['a=2']))
+	assert j.cookies_header('https://example.com/') == 'a=2; b=1'
+	// A cookie that was deleted starts again at the end.
+	j.set_cookies('https://example.com/', cookie_jar_response_cookies(['a=; Max-Age=0', 'a=3']))
+	assert j.cookies_header('https://example.com/') == 'b=1; a=3'
+	// The same holds for a deletion through a past `Expires`.
+	past := 'Expires=Thu, 01 Jan 1998 00:00:00 GMT'
+	j.set_cookies('https://example.com/', cookie_jar_response_cookies(['b=; ${past}', 'b=4']))
+	assert j.cookies_header('https://example.com/') == 'a=3; b=4'
+	// Max-Age wins over Expires, so this is a replacement.
+	j.set_cookies('https://example.com/', cookie_jar_response_cookies([
+		'a=5; Max-Age=3600; ${past}',
+	]))
+	assert j.cookies_header('https://example.com/') == 'a=5; b=4'
+}
+
+fn test_cookie_jar_copy_is_independent() {
+	mut a := new_cookie_jar()
+	a.set_cookies('https://example.com/', cookie_jar_response_cookies(['s=alice', 't=1']))
+	mut b := a
+	b.set_cookies('https://example.com/', cookie_jar_response_cookies(['s=bob']))
+	assert a.cookies_header('https://example.com/') == 's=alice; t=1'
+	assert b.cookies_header('https://example.com/') == 's=bob; t=1'
 }
 
 fn test_cookie_jar_domain_matching() {

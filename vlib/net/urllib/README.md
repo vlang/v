@@ -25,6 +25,18 @@ literal colon follows it.
 A URL with a single trailing `?` retains its empty query marker. Additional question marks
 inside a nonempty query remain part of `raw_query`, including a question mark at its end.
 
+Percent escapes in the fragment are decoded into `URL.fragment`, while `URL.raw_fragment`
+and `URL.escaped_fragment()` preserve the original encoding when it differs from the default,
+so `URL.str()` keeps `%26`, `%2F`, `%3D` and similar escapes intact.
+
+```v
+import net.urllib
+
+u := urllib.parse('https://example.com/cb#title=a%26b&state=1')!
+assert u.fragment == 'title=a&b&state=1'
+assert u.str() == 'https://example.com/cb#title=a%26b&state=1'
+```
+
 ## Joining hosts and ports
 
 `urllib.join_host_port(host, port)` constructs a `host:port` address. IPv6 literals and
