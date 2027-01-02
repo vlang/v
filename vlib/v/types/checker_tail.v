@@ -14058,6 +14058,8 @@ mut:
 	decl              VisibleMutationFnDecl
 	source_name_known bool
 	source_name       string
+	// The callee's memo slot (see callee_facts_hinted), or nil.
+	facts &CalleeFacts = unsafe { nil }
 }
 
 fn (tc &TypeChecker) visible_call_param(info CallInfo, param_idx int) ?flat.Node {
@@ -16224,7 +16226,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			fn_param_is_mut(narrowed, param_idx)
 		} else {
 			(channel_method == .try_pop
-				&& param_idx == 1) || tc.call_param_is_mut_hinted(info, param_idx, mut param_hint)
+				&& param_idx == 1) || tc.callee_param_is_mut(info, param_idx, mut param_hint)
 				|| tc.explicit_generic_source_param_is_mut_hinted(node, info, param_idx, mut param_hint)
 				|| (info.name.len == 0
 					&& tc.call_value_param_is_mut(&node, param_idx, id))

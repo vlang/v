@@ -39,6 +39,13 @@ mut:
 	scope_lint_class u8
 	// The deprecation table has neither `name` nor its short name.
 	not_deprecated bool
+	// call_param_is_mut_hinted for the first 64 parameters: bit i of
+	// mut_params is the answer for parameter i when bit i of
+	// mut_params_known is set. mut_params_receiver says for which
+	// CallInfo.has_receiver they were computed (1: false, 2: true).
+	mut_params_receiver u8
+	mut_params_known    u64
+	mut_params          u64
 }
 
 // FieldPublicFact is visible_mutation_struct_field_is_public for one struct,
@@ -121,7 +128,7 @@ fn (tc &TypeChecker) callee_memo_table_sizes() u64 {
 		u64(tc.declaration_visibility.len) + u64(tc.mut_receiver_methods.len) +
 		u64(tc.fn_shared_params.len) + u64(tc.fn_variadic.len) + u64(tc.c_variadic_fns.len) +
 		u64(tc.fn_implicit_veb_ctx.len) + u64(tc.deprecated_symbols.len) +
-		u64(tc.qualify_table_fingerprint())
+		u64(tc.declaration_param_mutability.len) + u64(tc.qualify_table_fingerprint())
 }
 
 // callee_name_word reads the eight bytes of `name` from `at` as one word.
@@ -269,6 +276,55 @@ fn (tc &TypeChecker) callee_is_mut_receiver_method(name string) bool {
 		facts.mut_receiver_state = if tc.mut_receiver_methods[name] { u8(2) } else { u8(1) }
 	}
 	return facts.mut_receiver_state == 2
+}
+
+// callee_facts_hinted is callee_facts for the callee of the call that `hint`
+// belongs to. The slot found for an earlier argument is still the one of
+// `name` when it holds that very string in the memo's current generation:
+// checking an argument in between may have claimed it for another callee.
+@[inline; unsafe]
+fn (tc &TypeChecker) callee_facts_hinted(name string, mut hint CallParamHint) &CalleeFacts {
+	memo := tc.callee_memo
+	facts := hint.facts
+	if memo != unsafe { nil } && facts != unsafe { nil } && facts.name.str == name.str
+		&& facts.name.len == name.len && facts.generation == memo.generation
+		&& memo.epoch == tc.callee_memo_epoch() {
+		return facts
+	}
+	hint.facts = unsafe { tc.callee_facts(name) }
+	return hint.facts
+}
+
+// callee_param_is_mut is call_param_is_mut_hinted, remembered per callee: the
+// declaration decides it for every call, which only says whether it has a
+// receiver. A C function, whose declaration depends on the calling module, and
+// a callee with an implicit veb context parameter are asked each time.
+fn (tc &TypeChecker) callee_param_is_mut(info CallInfo, param_idx int, mut hint CallParamHint) bool {
+	if info.has_implicit_veb_ctx || param_idx < 0 || param_idx >= 64 || callee_name_is_c(info.name) {
+		return tc.call_param_is_mut_hinted(info, param_idx, mut hint)
+	}
+	receiver := if info.has_receiver { u8(2) } else { u8(1) }
+	bit := u64(1) << u32(param_idx)
+	mut facts := unsafe { tc.callee_facts_hinted(info.name, mut hint) }
+	if facts != unsafe { nil } && facts.mut_params_receiver == receiver
+		&& facts.mut_params_known & bit != 0 {
+		return facts.mut_params & bit != 0
+	}
+	is_mut := tc.call_param_is_mut_hinted(info, param_idx, mut hint)
+	// The lookup above may have claimed the slot for another name.
+	facts = unsafe { tc.callee_facts_hinted(info.name, mut hint) }
+	if facts != unsafe { nil } {
+		if facts.mut_params_receiver != receiver {
+			facts.mut_params_receiver = receiver
+			facts.mut_params_known = 0
+			facts.mut_params = 0
+		}
+		facts.mut_params_known |= bit
+		if is_mut {
+			facts.mut_params |= bit
+		}
+	}
+	return is_mut
 }
 
 // callee_known_nongeneric reports that the memo has seen the callee `name` to
