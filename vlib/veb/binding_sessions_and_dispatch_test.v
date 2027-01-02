@@ -920,13 +920,13 @@ fn test_a_wrong_method_answers_405() {
 
 fn test_a_405_carries_an_allow_header_naming_the_accepted_methods() {
 	ctx := method_request(.post, '/only-get')
-	assert ctx.res.header.get_custom('Allow') or { '' } == 'GET'
+	assert ctx.res.header.get_custom('Allow') or { '' } == 'GET,HEAD'
 }
 
 fn test_405_lists_every_method_a_multi_verb_route_accepts() {
 	ctx := method_request(.patch, '/two-verbs')
 	assert ctx.res.status_code == int(http.Status.method_not_allowed)
-	assert ctx.res.header.get_custom('Allow') or { '' } == 'GET,DELETE'
+	assert ctx.res.header.get_custom('Allow') or { '' } == 'GET,HEAD,DELETE'
 }
 
 fn test_a_parameterised_route_also_reports_405() {
@@ -943,7 +943,7 @@ fn test_a_parameterised_route_also_reports_405() {
 fn test_405_combines_separate_handlers_and_deduplicates_methods() {
 	ctx := method_request(.put, '/same')
 	assert ctx.res.status_code == int(http.Status.method_not_allowed)
-	assert ctx.res.header.get_custom('Allow') or { '' } == 'GET,DELETE,POST'
+	assert ctx.res.header.get_custom('Allow') or { '' } == 'GET,HEAD,DELETE,POST'
 	assert method_request(.get, '/same').res.body == 'same get'
 	assert method_request(.post, '/same').res.body == 'same post'
 }
@@ -951,16 +951,17 @@ fn test_405_combines_separate_handlers_and_deduplicates_methods() {
 fn test_405_combines_root_handlers_and_the_index_alias() {
 	root := method_request(.put, '/')
 	assert root.res.status_code == int(http.Status.method_not_allowed)
-	assert root.res.header.get_custom('Allow') or { '' } == 'GET,POST'
+	assert root.res.header.get_custom('Allow') or { '' } == 'GET,HEAD,POST'
 	ctx := method_request(.put, '/index')
 	assert ctx.res.status_code == int(http.Status.method_not_allowed)
-	assert ctx.res.header.get_custom('Allow') or { '' } == 'GET'
+	assert ctx.res.header.get_custom('Allow') or { '' } == 'GET,HEAD'
 	// Empty paths can reach the selector, but are not valid HTTP request URIs.
 	app := MethodApp{}
 	routes := generate_routes[MethodApp, MethodContext](&app) or { panic(err) }
 	selected := select_route_ignoring_method(&routes, urllib.URL{ path: '' }, 'localhost') or { panic('missing route') }
 	assert allowed_methods_for_route(&routes, selected, '', 'localhost') == [
 		http.Method.get,
+		.head,
 		.post,
 	]
 }
@@ -968,7 +969,7 @@ fn test_405_combines_root_handlers_and_the_index_alias() {
 fn test_405_combines_only_handlers_for_the_request_host() {
 	ctx := method_host_request(.delete, '/host-only', 'example.test')
 	assert ctx.res.status_code == int(http.Status.method_not_allowed)
-	assert ctx.res.header.get_custom('Allow') or { '' } == 'GET,POST'
+	assert ctx.res.header.get_custom('Allow') or { '' } == 'GET,HEAD,POST'
 	other := method_host_request(.delete, '/host-only', 'other.test')
 	assert other.res.status_code == int(http.Status.method_not_allowed)
 	assert other.res.header.get_custom('Allow') or { '' } == 'PUT'
@@ -987,6 +988,7 @@ fn test_405_keeps_first_matching_resource_and_host_fallbacks() {
 	assert selected.name == 'parameter'
 	assert allowed_methods_for_route(&routes, selected, '/items/fixed', 'example.test') == [
 		http.Method.get,
+		.head,
 		.post,
 		.delete,
 	]
@@ -1005,6 +1007,7 @@ fn test_405_keeps_variadic_specificity_and_non_variadic_precedence() {
 	assert selected.name == 'api'
 	assert allowed_methods_for_route(&routes, selected, '/api/other/path', '') == [
 		http.Method.get,
+		.head,
 		.post,
 	]
 	item := select_route_ignoring_method(&routes, urllib.URL{ path: '/api/items/1' }, '') or { panic('missing route') }

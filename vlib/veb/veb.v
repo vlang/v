@@ -918,7 +918,23 @@ fn route_param_error(name string, kind ParamKind, value string) string {
 	}
 }
 
+// select_route finds the route for method, the URL and the host. A HEAD
+// request falls back to the GET route of the same resource when no route
+// declares HEAD itself: RFC 9110 section 9.1 requires GET and HEAD to go
+// together, and the response writer already strips the payload of HEAD
+// responses while keeping their advertised length.
 fn select_route(routes &map[string]Route, url &urllib.URL, host string, method http.Method) ?RouteMatch {
+	if matched := select_route_declaring_method(routes, url, host, method) {
+		return matched
+	}
+	if method == .head {
+		return select_route_declaring_method(routes, url, host, .get)
+	}
+	return none
+}
+
+// select_route_declaring_method matches only routes that list method itself.
+fn select_route_declaring_method(routes &map[string]Route, url &urllib.URL, host string, method http.Method) ?RouteMatch {
 	is_root := url.path.len == 0 || url.path == '/'
 	if is_root {
 		if index_route := (*routes)['index'] {
@@ -1008,6 +1024,7 @@ fn select_route_ignoring_method(routes &map[string]Route, url &urllib.URL, host 
 
 // allowed_methods_for_route combines handlers for the selected resource without
 // including other route patterns that happen to match this particular URL.
+// A GET route also answers HEAD (see select_route), so HEAD is listed for it.
 fn allowed_methods_for_route(routes &map[string]Route, selected RouteMatch, path string, host string) []http.Method {
 	is_root := path.len == 0 || path == '/'
 	selected_words := if is_root && selected.name == 'index' {
@@ -1034,6 +1051,18 @@ fn allowed_methods_for_route(routes &map[string]Route, selected RouteMatch, path
 				allowed << method
 			}
 		}
+	}
+	// Keep HEAD next to the GET it is served by. An explicit HEAD handler is
+	// already in the list, so it is not repeated.
+	if http.Method.get in allowed && http.Method.head !in allowed {
+		mut head_pos := 0
+		for i, method in allowed {
+			if method == .get {
+				head_pos = i + 1
+				break
+			}
+		}
+		allowed.insert(head_pos, http.Method.head)
 	}
 	return allowed
 }

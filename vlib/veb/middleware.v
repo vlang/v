@@ -191,7 +191,11 @@ fn validate_middleware[T](mut ctx T, raw_handlers []voidptr) bool {
 }
 
 fn route_middleware_matches_method(route_middleware RouteMiddleware, request_method http.Method) bool {
+	// HEAD is served by the GET route (see select_route), so middleware restricted
+	// to GET also runs for HEAD; otherwise limiting auth to GET would leave HEAD
+	// as a way around it.
 	return route_middleware.methods.len == 0 || request_method in route_middleware.methods
+		|| (request_method == .head && .get in route_middleware.methods)
 }
 
 fn get_handlers_for_method(route_middlewares []RouteMiddleware, request_method http.Method) []voidptr {
