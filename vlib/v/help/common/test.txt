@@ -61,11 +61,25 @@ compiling or running them. It respects `--changed`, `--changed-path`, `--cache`,
 skip for their OS suffix or `// vtest build:` line. Only the paths go to stdout;
 notes go to stderr. Stored results and the VTEST_FAILED_LIST file are not changed.
 
+`--fast-cones` gets the dependency cones for `--changed`, `--changed-path` and
+`--cache` from one `-print-v-files-manifest` compiler process, instead of one
+`-print-v-files` process per test file. It does nothing without one of these
+options. Such a cone is a superset of the exact one: it follows the imports of
+every `$if` branch, and always holds the modules that the compiler can import by
+itself (`sync`, `time`, `os` and others). So a change can select more tests, but
+never fewer. A test file that gets no cone this way is asked for with
+`-print-v-files`. Example:
+      v test --fast-cones --changed vlib/
+
 `--cache` reuses passing results for unchanged V sources, compiler path,
-compiler version and flags. `--cache=DIR` picks a directory instead of
+compiler version, flags, seed and execution mode: the timeout of a test, whether
+a timed out test is retried, batching and its sizes (VTEST_NO_BATCH,
+VTEST_BATCH_SIZE, VTEST_MODULE_BATCH_SIZE), VTEST_NOCACHE and
+VTEST_NO_SHARED_V3. `--cache=DIR` picks a directory instead of
 `v/test-verdicts` under the user cache directory. `--cache-refresh` removes
 matching results before the run and stores fresh passes. Change
-VTEST_CACHE_SALT when a test depends on other inputs that changed.
+VTEST_CACHE_SALT when a test depends on other inputs that changed, such as
+environment variables that it reads.
 
 If you give `-seed SEED`, seeded tests use that seed: a positive u64 fixes it,
 while `random` or `0` draws one seed for the whole session (VTEST_SEED sets it

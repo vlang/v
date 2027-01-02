@@ -32,6 +32,7 @@ fn main() {
 	ctx.verbose = extract_flag_bool('-v', mut args_after, false)
 	ctx.run_only = extract_flag_string_array('-run-only', mut args_after, testing.test_only_fn)
 	changed, changed_base := extract_flag_optional_value('--changed', mut args_after)
+	fast_cones := extract_flag_bool('--fast-cones', mut args_after, false)
 	cache_requested, cache_dir := extract_flag_optional_value('--cache', mut args_after)
 	cache_refresh := extract_flag_bool('--cache-refresh', mut args_after, false)
 	// A resume or a request to list units needs the complete selection.
@@ -123,8 +124,12 @@ fn main() {
 	// Overlapping arguments (`v test dir dir/sub`) name a file more than once. Run it once:
 	// a batch with the same file twice does not even compile.
 	ts.files = unique_test_files(ts.files)
-	if changed || changed_paths.len > 0 {
-		mut changed_files := []string{}
+	// `--changed` and `--cache` both need the same dependency cone per test
+	// file, so compute and cache it once for the whole session.
+	mut cones := testing.new_cone_cache(ts.vexe, session_args)
+	select_changed := changed || changed_paths.len > 0
+	mut changed_files := []string{}
+	if select_changed {
 		if changed {
 			changed_files = testing.changed_files(changed_base) or {
 				eprintln('--changed: ${err}')
@@ -142,7 +147,14 @@ fn main() {
 			ts.discard()
 			return
 		}
-		ts.files = testing.filter_changed_files(ts.files, changed_files, ts.vexe, session_args)
+	}
+	if fast_cones && (select_changed || cache_enabled) && ts.files.len > 1 {
+		cones.add_batch(ts.vexe, session_args, ts.files) or {
+			eprintln('--fast-cones: ${err}; falling back to exact cones')
+		}
+	}
+	if select_changed {
+		ts.files = cones.filter_changed(ts.files, changed_files)
 		if ts.files.len == 0 {
 			eprintln('No test files depend on the ${changed_files.len} changed file(s).')
 			ts.discard()
@@ -164,7 +176,7 @@ fn main() {
 			...testing.new_verdict_cache(dir, cache_refresh)
 			read_only: ctx.dry_run
 		}
-		verdict_ctx = testing.new_verdict_context(ts.vexe, session_args)
+		verdict_ctx = testing.new_verdict_context(ts, session_args)
 		mut selected := []string{}
 		mut cached := 0
 		for file in ts.files {
@@ -172,7 +184,7 @@ fn main() {
 				selected << file
 				continue
 			}
-			cone := testing.dependency_files(ts.vexe, session_args, file) or {
+			cone := cones.cone_for(file) or {
 				selected << file
 				continue
 			}
@@ -311,6 +323,7 @@ fn show_usage() {
 	println('   v test --changed[=base] folder/ : run only the tests affected by files changed since base (default HEAD).')
 	println('   v test --changed-path PATH folder/ : select tests affected by PATH (repeatable; works without Git).')
 	println('   v test --dry-run folder/ : print the selected test files without compiling or running them.')
+	println('   v test --fast-cones --changed folder/ : get the dependency cones for --changed, --changed-path or --cache from one compiler process.')
 	println('   v test --cache[=dir] folder/ : reuse passing verdicts keyed by the full dependency cone.')
 	println('   v test -seed 42 folder/ : run seeded/randomized tests with seed 42; `random` or 0 draws one')
 	println('      (VTEST_SEED sets it too; a failure prints the seed to repeat it).')

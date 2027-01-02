@@ -1518,8 +1518,17 @@ fn (mut p Parser) precollect_parallel_const_decl(mut s scanner.Scanner, module_n
 		if tok != .name {
 			return
 		}
-		name := s.lit
+		mut name := s.lit
 		tok = s.scan()
+		if tok == .dot && is_plain_capitalized_ident(name) {
+			member := s.scan()
+			name = flat.encode_type_constant_name(name, if s.lit.len > 0 {
+				s.lit
+			} else {
+				member.str()
+			})
+			tok = s.scan()
+		}
 		if tok != .assign {
 			return
 		}

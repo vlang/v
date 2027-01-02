@@ -208,6 +208,11 @@ fn (mut g Generator) suggest_loop_edit(node &flat.Node, guard &flat.Node, body [
 		if edit.kind == 'loop' && counter.value.term != '' {
 			g.loop_repairs[counter.value.term] = edit
 		}
+		// The goals about the distance to the end, if there are any, come last.
+		for last := g.obligations.len - 1; last >= 0; last-- {
+			if !g.obligations[last].description.starts_with(closer_claim) { break }
+			g.obligations[last] = &Obligation{ ...g.obligations[last], candidate: candidate, edit: edit }
+		}
 		return
 	}
 	last := g.obligations.len - 1

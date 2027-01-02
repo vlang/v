@@ -127,6 +127,32 @@ Other aggregates (structs, arrays, options, results, multiple return values) and
 more than 16 flattened parameters are not supported. Such an export keeps its internal signature,
 and the compiler prints a warning if the function has an `@[export]` attribute.
 
+### Components
+
+`-component -wit <file.wit>` writes a WebAssembly component instead of a core module, without
+other tools. Hosts call a component with typed values, and do not handle memory themselves:
+
+```sh
+./v -b wasm -component -wit examples/wasm/component/greeter.wit -o greeter.wasm \
+	examples/wasm/component/greeter.v
+```
+
+The component exports exactly the functions that the world of the WIT file exports, with the names
+and types of the WIT. The WIT export `add-one` is the V function that is exported as `add_one`.
+`-component` implies `-d wasm_cabi`, so V functions can have `string` parameters and results. If a
+function is missing or its signature does not match the WIT, the compiler reports an error and
+writes no file. `init` functions and `main` run when a host instantiates the component. See
+[the example](../examples/wasm/component/README.md) for a host that calls a component.
+
+Limits:
+
+- The WIT file needs exactly one world. That world can only export functions, and their parameters
+  and results can only have primitive types, `string`, and aliases of these.
+- Imports of the core module are not in the WIT. Guests that print, exit or have a `main` can get
+  component imports like `imp0-wasi-snapshot-preview1-fd-write`, which standard component runtimes
+  do not provide. These imports only pass numbers, so a host cannot read the printed text either.
+- `run`, `crun`, `test`, `-shared` and `-o -` cannot be combined with `-component`.
+
 ## Generated module and supported features
 
 The output path supplied with `-o` is used exactly. Programs with `main` export a WASI `_start`

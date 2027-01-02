@@ -61,19 +61,41 @@ fn test_loops_with_a_known_bound_are_expanded() ! {
 }
 
 // Where nothing shows that a loop ends, the goal about its iterations still says so.
-fn test_loops_that_may_not_end_keep_their_exit_goal() ! {
+// It is about the bounded expansion or about the distance to the end, and it is not proved.
+fn test_loops_that_may_not_end_keep_a_goal_that_says_so() ! {
 	for source in [
 		'fn f(n int) { mut i := 0 for i < n { assert i == 0 } }',
 		'fn f(n int) { mut i := 0 for i < n { if i == 9 { continue } i++ } }',
 		'fn f(n int) { mut i := 0 for i < n { i-- } }',
 		'fn f(n int, by int) { mut i := 0 for i < n { i += by } }',
 		'fn f(n int) { mut i := 0 mut m := n for i < m { i++ m++ } }',
-		'fn f(n int) { mut x := n for x > 0 { x /= 10 } }',
 		'fn f(mut a []int) { for i in 0 .. a.len { a << i } }',
 		"fn f() { mut s := 'a' for _ in s { s += 'x' } }",
 	] {
-		assert expansion_goals(source)!.len == 1, source
+		assert end_goals(source)!.len == 1, source
+		for goal, status in unbounded_loop_statuses(source, 64)! {
+			if is_end_goal(goal.all_after(': ')) {
+				assert status != .proved, source
+			}
+		}
 	}
+	// This one ends, and each iteration shows it.
+	dividing := 'fn f(n int) { mut x := n for x > 0 { x /= 10 } }'
+	assert end_goals(dividing)!.len == 1
+	for goal, status in unbounded_loop_statuses(dividing, 64)! {
+		if is_end_goal(goal.all_after(': ')) {
+			assert status == .proved
+		}
+	}
+}
+
+fn is_end_goal(description string) bool {
+	return description.starts_with('symbolic loop expansion')
+		|| description.starts_with('loop exits within') || description.starts_with(closer_claim)
+}
+
+fn end_goals(source string) ![]string {
+	return generate('unbounded.v', source, 64)!.obligations.map(it.description).filter(is_end_goal(it))
 }
 
 const counted = 'fn matching(a []int) int {
@@ -200,7 +222,8 @@ fn test_loop_after_a_read_from_a_large_string_table() ! {
 		source := 'fn f(n int) {
 			text := "${table}"
 			if text[0] == u8(${byte}) {
-				for i in 0 .. n { assert i >= 0 }
+				mut i := 0
+				for i + 1 < n { i++ }
 			}
 		}'
 		assert expansion_goals(source)!.len == goals

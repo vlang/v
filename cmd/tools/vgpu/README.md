@@ -775,6 +775,138 @@ parameters and loop temporaries, 32 nested statement blocks and 64 expression op
 The text section must fit the signed arm64 branch range of 128 MiB. Device compilation
 errors stop the build. There is no fallback to the standard compiler.
 
+## More of the language
+
+These additions take precedence over the limits named above.
+
+- `match` on integers, runes, booleans and any other values of strings and enums, with expressions
+  and inclusive ranges as patterns. A `match` statement on them needs no `else`.
+- `match` and `if` with any statements in their arms as values everywhere: arguments, struct
+  fields, operands, conditions, results.
+- Each arm of `return match` and `return if` returns like a separate `return`, including `none`
+  and errors.
+- A function whose `if` and `else` arms all return needs no `return` at the end.
+- A call that returns `?T` compares with `none` and can initialize a variable, field or parameter
+  of type `?T`.
+- `or` blocks and `unsafe` blocks with any statements before their value, at any position of an
+  expression.
+- `is`, `!is` and `match` smart cast variables and field paths such as `w.a`, mutable ones too, in
+  `&&` and `||` chains, groups, `if` values, `else` blocks and after `if x !is T { return }`. An
+  assignment ends the smart cast.
+- Fields that all variants of a sum type share, also in an arm for several variants.
+- `==` and `!=` on structs with any fields, embedded structs, nested arrays, fixed arrays and sum
+  types, and `in` for arrays of these. A `==` method is used where the type has one.
+- `return x` for a variable of type `?T`, and `int(flag)` for a bool.
+- `a, b := if c { f() } else { 1, 'x' }`, the same with `match`, and `a, b := unsafe { f() }`.
+- A reference to a sum type converts to the sum in arguments, fields, elements and assignments,
+  and an argument of a sum type to a reference.
+- `err is E` and `err !is E` for a struct that embeds `Error` or has the methods `msg` and `code`,
+  with the smart cast of `err`. `msg` and `code` do not have to be public.
+- A struct argument fits a `&Struct` parameter and a struct reference fits a `Struct` parameter,
+  as in `child(node, 0)`. References to variables, fields and elements (`&x`, `&x.f`,
+  `&x.items[i].f`) see later changes to them.
+- `mut` arguments accept fields and elements, such as `f(mut g.cache)` and `f(mut
+  items[i].names)`.
+- `*p` reads the value of a pointer to an integer, string, `voidptr` or C string.
+- A struct reference fills a variable, field, element or map value of its struct type with a copy,
+  and compares with a struct.
+- `&T(x)`, `&Sum(x)` and `voidptr(x)` convert between pointers and references. In `unsafe`, `p +
+  n`, `p[i]` and `&p[i]` work for pointers to integers, booleans, floats, strings and structs.
+- A `voidptr` parameter takes any pointer, a literal `0`, or a variable, which is passed by its
+  address.
+- A reference to a sum type fits a parameter of the sum type.
+- Assignments, all compound operators, `++`, `--` and `<<` accept any target: nested fields,
+  elements, map values, globals, embedded records and dereferenced pointers, also in multiple
+  assignments.
+- `mut` methods and the editing methods of arrays and maps accept nested receivers.
+- `>>>`, and `/` and `%` with any divisor.
+- C-style `for` loops with any clauses, which can all be empty.
+- Ranges over every integer type, `_` for any loop variable and `for _, mut v` over maps in
+  fields.
+- `assert`, with an optional message, and `return a, b` in `or` blocks.
+- `array.len` is assignable in an `unsafe` block.
+- `if` and `match` give several values to a multiple assignment.
+- Interface values keep a reference they were made from; `mut` methods are called on any interface
+  field.
+- A function can have up to 252 variables (64 before).
+- `mut static` variables with a constant number, string or bool.
+- `[]T{len: n, cap: m, init: x}` with every element type; `init` runs for each element and can use
+  `index`, in fixed arrays too.
+- Struct spread `S{...old, x: 1}`.
+- Float literals round exactly like the standard compiler, including subnormal values; an overflow
+  is an error. Binary literals `0b1010`.
+- Implicit number conversions where standard V has them: any integer to any integer in
+  assignments, fields, returns and array elements; only widening in call arguments.
+- Arithmetic, bit and comparison operators between different integer types, with the result type
+  and the signedness rules of standard V. Shifts accept any integer count.
+- Every string and rune escape of V: `\a \b \f \v \e`, `\x41`, octal, `\u20ac`, `\U0001F600`, line
+  continuations. Strings can contain zero bytes.
+- Map literals `{'a': 1, ...m}` with the type of their first entry or of the context, also nested,
+  in constants and field defaults. Field defaults can be any expression.
+- `return f() or { none }` and `return f() or { error('x') }`.
+- Array dimensions can be any constant integer expression, `[size * 2]u8{}`, and the elements
+  `i64`, `i16`, `f32`, `rune`, enums and arrays of scalars.
+- Expressions end where the standard parser ends them: `[1 -2]` has two elements, and a `-` or `+`
+  on its own line begins a new value unless the line is indented further.
+- Casts of integers, floats and bools to enums in `unsafe`, and between enum types, including
+  `@[flag]` and `as u8` enums.
+- `trim`, `drop`, `delete_many`, `grow_len` and `grow_cap` of an array in any assignable place.
+- Clamped slices of strings and arrays: `s#[-3..]`, `a#[..-1]`, `s#[a..b]`.
+- Flag enum methods `has`, `all`, `is_empty`, `set`, `clear`, `toggle`, `set_all` and `clear_all`.
+- Functions and constants of `builtin`: `panic`, `panic_n`, `print`, `eprint`, `flush_stdout`,
+  `int_min`, `int_max`, `malloc`, `vcalloc`, `tos` and related ones, `vmemcpy`, `vmemcmp`,
+  `vmemset`, `max_int` and the other limits. The compiler loads `cmd/tools/vgpu/builtin/support.v`
+  for them, which also declares the C functions that `builtin` declares. A panic prints `V panic:
+  <message>` and exits with 1, without a stack trace. `free` does nothing. `tos` copies.
+- A call of a `@[noreturn]` function ends an `or` block, an `if` or `match` arm and a function
+  with a result.
+- Shifts of 8 and 16 bit integers and any expression as a shift count.
+- `C.atomic_*` of `sync.stdatomic`, `C.cpu_relax`, `C.__builtin_clz/ctz/popcount[ll]` and
+  `C.__atomic_fetch_*` become ARM64 instructions (LSE atomics).
+- `at_exit`, `_likely_`, `_unlikely_`, `IError(value)`, `copy`, comparisons with a plain `nil`,
+  `C.stdin/stdout/stderr/environ`, `C.SIG_IGN/SIG_DFL/EOF/WNOHANG`.
+- `Flag.zero()`, `~flags` and `unsafe { Enum(n) }`.
+- References to sum types: `&Typ(value)`, and a `&Typ` where a `Typ` is expected, as in
+  `walk(node.base)`.
+- String methods such as `index_u8`, `index_after`, `contains_any`, `fields`, `split_any`,
+  `split_once`, `repeat`, `replace_each`, `match_glob`, `title` and `is_int`, and `max_int`,
+  `min_i32` and the other limits. They are V code in `cmd/tools/vgpu/builtin`, which is loaded
+  when a program uses one of them.
+- `return none` and `return error(...)` in an `or` block of a function with several results.
+- Strings keep their length, so they can hold NUL bytes. `bytestr()`, `hex()` and `\0` work for
+  any bytes. `println` and `print` write their text with one system call.
+- Arrays have `sort()`, `sort(a.x < b.x)`, `sorted()`, `sort_with_compare()`, `index()`,
+  `last_index()`, `contains()`, `repeat()` and `reverse_in_place()`, and maps `values()`,
+  `move()`, `clear()`, `delete()` and `reserve()`, each on any receiver such as
+  `o.lists[name].sort()`.
+- Interpolations take format specifiers as in V (`${x:08.3f}`, `${n:-5}`, `${n:x}`, `${s:10}`,
+  `${p:p}`) and the types bool, rune, every integer and float, enums, aliases and types with a
+  `str()` method. Floats print their shortest text. `builtin/format.v` does the work in V.
+- Enums have a generated `str()`, and `println` takes any of these types.
+- Strings have `f64()`, `f32()`, `parse_int()`, `parse_uint()` and `reverse()`, integers `hex()`,
+  `hex2()` and `hex_full()`, and `u8` has `ascii_str()`.
+- Arrays have `trim()`, `drop()`, `delete_many()`, `pop_left()`, `grow_len()`, `push_many()` and
+  `cap`, which is always the length. `vbytes()` copies bytes from an address.
+- `$if` knows every target, compiler and build flag of V, also around declarations of a file
+  without a `module` line; `@BACKEND` is `metal`.
+- `@FN`, `@METHOD`, `@STRUCT`, `@MOD` (in the main module), `@LINE`, `@COLUMN`, `@OS`,
+  `@PLATFORM`, `@FILE`, `@DIR`, `@VMODROOT`, `@VROOT` and `@VHASH`.
+- `if a, mut b := f() {` for functions with several results, and `if mut x := f() {`.
+- Several `_` parameters.
+- Function literals, closures with copied and `mut` captures, and arrays, fields and results of
+  function values. A closure is a heap block whose address has the low bit set.
+- `spawn` with methods, function values, function literals, variadic functions and `mut` arguments
+  that are references.
+- Generic functions called without a type argument, `$if T is $int` and `$if T is $float`.
+- Casts of pointers such as `&Node(ptr)` and `&u32(ptr)`.
+- `select` with sending and receiving arms, `else` and a timeout; `close()`, `len`, `cap` and
+  `closed` of channels; `<-ch or {}`, `<-ch?` and `if x := <-ch`. The runtime of channels is
+  `builtin/channel.v`.
+- `sizeof` of pointers and of records of scalars and pointers, whose fields take eight bytes each.
+- Casts of integers to `voidptr` and of `bool` to numbers.
+- `mut static` variables with a literal value. Sends to channels in fields, elements and results.
+- `a, b := if c { x, y } else { z, w }`, also with `match`, statements and calls in the arms.
+
 ## Execution
 
 The V driver reads files and passes the bytes and offsets to Metal. The Objective-C bridge

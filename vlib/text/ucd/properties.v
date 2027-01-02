@@ -477,10 +477,10 @@ pub fn (w EastAsianWidth) str() string {
 
 // east_asian_ranges decodes the generated East Asian width table.
 //
-// It is decoded by the caller rather than held on Properties, the way quote_ranges is and for the
-// same reason: a few hundred ranges, asked about only where a rule names an East Asian bracket or
-// quotation mark, so a caller pays one small decode per call instead of every Properties value in
-// the library carrying a table most characters are never asked about.
+// It is decoded by the caller rather than held on Properties, the way quote_ranges is: it is asked
+// about only where a rule names an East Asian bracket or quotation mark, so a Properties value does
+// not carry a table most characters are never asked about. Unlike quote_ranges it is long, about 1200
+// ranges, so a caller decodes it once and keeps it. `shape.Context` does that for line breaking.
 pub fn east_asian_ranges() []CodeRange {
 	return parse_ranges(east_asian_ranges_data)
 }

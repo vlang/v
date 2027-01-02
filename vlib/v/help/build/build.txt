@@ -384,6 +384,17 @@ NB: the build flags are shared with the run command too:
       for V is located in `.ctags.d/v.ctags` . If you use https://ctags.io/ , it will be used
       up automatically, or you can specify it explicitly with --options=.ctags.d/v.ctags .
 
+  -print-v-files-manifest <file>
+    Print the V files that each of many test files depends on, without one compiler run per
+    test file. <file> has one test file path per line, and no other input is accepted. The
+    answer for a test file is a superset of its `-print-v-files` list with the same flags.
+    The output has lines of tab separated fields, where <line> is a line number in <file>:
+       file <path>                  a dependency; the first one is number 1
+       cone <line> <numbers>        the dependencies of an input, separated by spaces
+       none <line> <reason>         use `-print-v-files` for this input
+       end <count>                  the last line, with the amount of inputs
+    `v test --fast-cones` uses it.
+
   -color, -nocolor
     Force the use of ANSI colors for the V error/warning messages, or disable them completely.
     By default, the V compiler tries to show its errors/warnings in ANSI color. The heuristic

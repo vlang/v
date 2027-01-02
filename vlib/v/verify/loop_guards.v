@@ -31,6 +31,10 @@ struct ExitGuard {
 	// The test is a part of the loop's own condition, such as `i < s.len`. One step past it
 	// takes `i` to the bound at most.
 	reaches_bound bool
+	// How far one iteration can take `name` past the bound of `i + 1 < n` or of a loop with
+	// larger steps. It is negative if it stays below it.
+	slack    int
+	is_loose bool
 }
 
 // exit_guards finds the comparisons that every iteration finds false before the next one
@@ -80,27 +84,66 @@ fn (g &Generator) bounded_counters(loop ArbitraryLoop, changes LoopChanges, entr
 	if loop.post != flat.empty_node { ids << loop.post }
 	for test in g.conjuncts(loop.condition) {
 		comparison := g.a.node(test)
-		if comparison.kind != .infix || comparison.op != .lt || comparison.children_count != 2 {
+		if comparison.kind != .infix || comparison.op !in [.lt, .le]
+			|| comparison.children_count != 2 {
 			continue
 		}
-		left := g.a.child_node(comparison, 0)
-		if left.kind != .ident || !changes.keys[left.value]
-			|| !g.is_steady(g.a.child_node(comparison, 1), changes, entry) {
+		name, offset := g.counter_and_offset(g.a.child(comparison, 0)) or { continue }
+		if !changes.keys[name] || !g.is_steady(g.a.child_node(comparison, 1), changes, entry) {
 			continue
 		}
-		binding := entry.bindings[left.value] or { continue }
-		if !g.counts_up(loop, left.value, binding.value.typ) { continue }
-		mut most := 0
-		for id in ids { most += g.most_steps(id, left.value) }
-		if most == 1 {
-			guards << ExitGuard{
-				name:          left.value
-				test:          test
-				reaches_bound: true
-			}
+		first := g.place_value(entry, name) or { continue }
+		if !g.counts_up(loop, name, first.typ) { continue }
+		most := g.most_added_by(ids, name) or { continue }
+		slack := most - 1 - offset + if comparison.op == .le { 1 } else { 0 }
+		guards << ExitGuard{
+			name:          name
+			test:          test
+			reaches_bound: true
+			slack:         slack
+			is_loose:      most != 1 || offset != 0 || comparison.op == .le
 		}
 	}
 	return guards
+}
+
+// counter_and_offset splits `i` and `i + 2` into the local and the literal added to it.
+fn (g &Generator) counter_and_offset(id flat.NodeId) ?(string, int) {
+	node := g.a.node(id)
+	if node.kind == .paren && node.children_count == 1 {
+		return g.counter_and_offset(g.a.child(node, 0))
+	}
+	if path := g.place_name(id) { return path, 0 }
+	if node.kind != .infix || node.op != .plus || node.children_count != 2 { return none }
+	left := g.place_name(g.a.child(node, 0))?
+	return left, g.small_literal(g.a.child_node(node, 1)) or { return none }
+}
+
+fn (g &Generator) small_literal(node &flat.Node) ?int {
+	if node.kind != .int_literal || node.value.len == 0 || node.value.len > 4
+		|| !node.value.bytes().all(it.is_digit()) {
+		return none
+	}
+	return node.value.int()
+}
+
+// most_added is the most that a statement adds to `name` in one iteration. It is none when
+// a statement that adds to it can run more than once.
+fn (g &Generator) most_added(id flat.NodeId, name string) ?int {
+	if int(id) < 0 || int(id) >= g.a.nodes.len || !g.adds_to(id, name) { return 0 }
+	node := g.a.node(id)
+	if node.kind == .postfix { return 1 }
+	if node.kind in [.assign, .selector_assign] { return g.small_literal(g.a.child_node(node, 1)) }
+	if node.kind !in [.expr_stmt, .if_expr, .block, .match_stmt, .match_branch] { return none }
+	mut most := 0
+	for child in g.a.children_of(node) { most += g.most_added(child, name)? }
+	return most
+}
+
+fn (g &Generator) most_added_by(ids []flat.NodeId, name string) ?int {
+	mut most := 0
+	for id in ids { most += g.most_added(id, name)? }
+	return most
 }
 
 fn (g &Generator) conjuncts(id flat.NodeId) []flat.NodeId {
@@ -140,6 +183,12 @@ fn (g &Generator) is_steady(node &flat.Node, changes LoopChanges, entry State) b
 	if node.kind == .int_literal { return true }
 	if node.kind == .selector && node.value == 'len' && node.children_count == 1 {
 		owner := g.a.child_node(node, 0)
+		if owner.kind == .selector {
+			path := g.place_name(g.a.child(node, 0)) or { return false }
+			sequence := g.place_value(entry, path) or { return false }
+			return sequence.typ in [.text, .array] && !changes.keys['${path}#len']
+				&& !changes.keys[path]
+		}
 		if owner.kind != .ident || owner.children_count != 0 { return false }
 		sequence := (entry.bindings[owner.value] or { return false }).value
 		return sequence.typ in [.text, .array] && !changes.keys['${owner.value}#len']
@@ -164,18 +213,34 @@ fn (g &Generator) may_change_local(id flat.NodeId, name string) bool {
 	return g.a.children_of(node).any(g.may_change_local(it, name))
 }
 
+// names reports whether an expression is the local `name`, or the field for a path `s.pos`.
 fn (g &Generator) names(id flat.NodeId, name string) bool {
 	node := g.a.node(id)
-	return node.kind == .ident && node.value == name
+	if node.kind == .ident { return node.value == name }
+	return node.kind == .selector && node.children_count == 1 && name.ends_with('.${node.value}')
+		&& g.names(g.a.child(node, 0), name.all_before_last('.'))
 }
 
 // exit_guard_condition says that the local of `guard` has its first value or that the
 // comparison is false. It is none when the comparison has no fixed meaning here.
 fn (mut g Generator) exit_guard_condition(guard ExitGuard, entry State, state State) ?string {
-	first := (entry.bindings[guard.name] or { return none }).value
-	current := (state.bindings[guard.name] or { return none }).value
+	first := g.place_value(entry, guard.name)?
+	current := g.place_value(state, guard.name)?
 	inputs := g.inputs.len
 	obligations := g.obligations.len
+	if guard.is_loose {
+		mut bound_state := State{ bindings: state.bindings.clone(), path: state.path }
+		bound := g.expression(g.a.child(g.a.node(guard.test), 1), mut bound_state) or {
+			return none
+		}
+		if g.inputs.len != inputs || g.obligations.len != obligations || !bound.typ.is_integer() {
+			g.inputs = g.inputs[..inputs].clone()
+			g.obligations = g.obligations[..obligations].clone()
+			return none
+		}
+		limit := '(bvadd ${g.wide_term(bound)} ${wide_literal(guard.slack)})'
+		return '(or (= ${current.term} ${first.term}) (bvsle ${g.wide_term(current)} ${limit}))'
+	}
 	mut probe := State{ bindings: state.bindings.clone(), path: state.path }
 	test := g.expression(guard.test, mut probe) or { return none }
 	if g.inputs.len != inputs || g.obligations.len != obligations || test.typ != .boolean
@@ -201,7 +266,9 @@ fn (mut g Generator) check_exit_guards(node &flat.Node, entry State, outcome Loo
 			if back.path == 'false' { continue }
 			condition := g.exit_guard_condition(guard, entry, back) or { 'false' }
 			text := g.source_text(g.a.node(guard.test))
-			claim := if guard.reaches_bound {
+			claim := if guard.is_loose {
+				'no iteration takes `${guard.name}` more than one step past `${text}`'
+			} else if guard.reaches_bound {
 				'no iteration takes `${guard.name}` past the bound of `${text}`'
 			} else {
 				'an iteration only goes on without `${text}`'

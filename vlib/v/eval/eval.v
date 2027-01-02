@@ -411,6 +411,7 @@ pub fn (e &Eval) stderr() string {
 pub fn (mut e Eval) run_text(code string) ![]Value {
 	mut p := parser.Parser.new(&e.prefs)
 	a := p.parse_text('<eval>.v', code)
+	p.lower_imported_features()
 	return e.run_files(a)
 }
 

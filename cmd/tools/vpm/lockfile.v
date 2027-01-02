@@ -413,9 +413,7 @@ fn resolve_and_lock(modules []Module, scope LockScope) ! {
 		} else {
 			checkout_satisfying_tag(m.tmp_path, m.version_range)
 		}
-		result := os.exec(['git', '-C', m.tmp_path, 'rev-parse', '--verify',
-			'refs/tags/${selected_tag}^{commit}'])
-		if result.exit_code != 0 || result.output.trim_space() != head_revision(m.tmp_path) {
+		if !head_is_at_tag(m.tmp_path, selected_tag) {
 			return error('candidate checkout for `${m.name}` is not at selected tag `${selected_tag}`')
 		}
 	}

@@ -1,0 +1,21 @@
+vlib/v/checker/tests/comptime_compile_warn_names_program_type.vv:6:2: warning: main.inferred used with Foo
+    4 | 
+    5 | fn inferred[T](a T) string {
+    6 |     $compile_warn('main.inferred used with ${T.name}')
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    7 |     return '${a}'
+    8 | }
+vlib/v/checker/tests/comptime_compile_warn_names_program_type.vv:11:2: warning: explicit used with Foo
+    9 | 
+   10 | fn explicit[T](a T) string {
+   11 |     $compile_warn('explicit used with ${T.name}')
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   12 |     return '${a}'
+   13 | }
+vlib/v/checker/tests/comptime_compile_warn_names_program_type.vv:16:2: warning: of_array used with []Foo
+   14 | 
+   15 | fn of_array[T](a T) string {
+   16 |     $compile_warn('of_array used with ${T.name}')
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   17 |     return '${a}'
+   18 | }

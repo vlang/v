@@ -2139,11 +2139,18 @@ pub fn (mut tc TypeChecker) check_semantics_reachable(selected map[string]bool) 
 }
 
 // Use source positions because a parallel shard may start inside a file.
-fn (tc &TypeChecker) mark_private_const_hits(file_id int, hits []PrivateConstCandidate, mut alive []bool) {
-	file := tc.a.source_files[file_id] or { return }
+fn (tc &TypeChecker) mark_private_const_hits(node &flat.Node, hits []PrivateConstCandidate, mut alive []bool) {
+	file := tc.a.source_files[node.pos.id] or { return }
 	file_module := tc.file_modules[file.name] or { 'main' }
 	for hit in hits {
-		if hit.file_module == file_module {
+		if hit.by_member {
+			if node.kind == .selector && node.children_count == 1 {
+				base := tc.a.child_node(node, 0)
+				if base.kind == .ident && base.value.len == 1 && base.value[0].is_capital() {
+					alive[hit.index] = true
+				}
+			}
+		} else if hit.file_module == file_module {
 			alive[hit.index] = true
 		}
 	}
@@ -2156,12 +2163,12 @@ fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_key
 		node := tc.a.nodes[i]
 		if node.kind in [.ident, .selector] && node.value.len > 0 {
 			if hits := const_keys[node.value] {
-				tc.mark_private_const_hits(node.pos.id, hits, mut alive)
+				tc.mark_private_const_hits(&node, hits, mut alive)
 			}
 			short_name := short_name_view(node.value)
 			if short_name.len != node.value.len {
 				if hits := const_keys[short_name] {
-					tc.mark_private_const_hits(node.pos.id, hits, mut alive)
+					tc.mark_private_const_hits(&node, hits, mut alive)
 				}
 			}
 			if resolved := tc.resolved_fn_value_name(flat.NodeId(i)) {

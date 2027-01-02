@@ -1055,6 +1055,20 @@ fn (t &Transformer) normalize_field_type_with_owner_substitution(typ_id u32, own
 			flat.SourceTypeComposition.result
 		}, inner)
 	}
+	// Function types in a field keep the types written in the declaring module.
+	if shape.has(.function_compact) || shape.has(.function_spaced) {
+		if !syntax.function_closed() { return t.normalize_type_alias(typ_id) }
+		mut parts := []u32{cap: syntax.function_params().len + 1}
+		for param in syntax.function_params() {
+			parts << t.normalize_field_type_with_owner_substitution(source_type_syntax(param).legacy_parameter_mut_type(), owner_type_id, allow_owner_substitution)
+		}
+		if syntax.function_result() != 0 {
+			ret := fn_type_return_type_text(typ_id) or { syntax.function_result() }
+			parts << t.normalize_field_type_with_owner_substitution(ret, owner_type_id, allow_owner_substitution)
+			return flat.source_type_composition(.function_type_spaced, parts)
+		}
+		return flat.source_type_composition(.void_function_type_spaced, parts)
+	}
 	if shape.has(.map_type) {
 		if !syntax.first_bracket_closed() { return t.normalize_type_alias(typ_id) }
 		key_type := t.normalize_field_type_with_owner_substitution(syntax.first_bracket_raw_inner(), owner_type_id, allow_owner_substitution)

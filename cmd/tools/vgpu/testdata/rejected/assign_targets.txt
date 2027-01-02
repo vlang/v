@@ -1,0 +1,68 @@
+module main
+
+struct Leaf {
+mut:
+	x int
+pub:
+	y int
+}
+
+struct Top {
+mut:
+	leaf  Leaf
+	nums  []int
+	count map[string]int
+	names []string
+pub:
+	fixed Leaf
+}
+
+fn main() {
+	mut t := Top{
+		nums: [1, 2]
+	}
+	u := Top{}
+	mut flag := true
+	mut text := 'a'
+	mut small := u8(1)
+	mut ratio := 1.5
+	BODY
+	println(t.nums.len + u.nums.len)
+	println('${flag} ${text} ${small} ${ratio}')
+}
+---
+t.leaf.y = 1
+t.fixed.x = 1
+t.fixed.x++
+u.leaf.x = 1
+u.nums[0] = 1
+u.nums << 1
+u.count['a']++
+t.leaf.z = 1
+t.nums['a'] = 1
+t.count[1] = 1
+t.nums[0] = 'a'
+t.nums[0] += 'a'
+t.nums << 'a'
+t.names[0] += 1
+t.names[0] -= 'a'
+t.names[0]++
+t.leaf += 1
+t.nums[0] %= 1.5
+t.nums[0] += 2.5
+t.leaf.x.y = 1
+t.leaf[0] = 1
+flag |= false
+flag ^= true
+text -= 'a'
+text++
+small += 300
+small += 'a'
+ratio %= 2.0
+ratio <<= 1
+ratio |= 1
+missing.x = 1
+missing[0] += 1
+u.nums.insert(0, 1)
+u.nums.delete(0)
+u.nums.pop()

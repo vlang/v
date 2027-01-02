@@ -519,6 +519,7 @@ argument, e.g. `v new abc`.
     * [Access modifiers](#access-modifiers)
     * [Anonymous structs](#anonymous-structs)
     * [Static type methods](#static-type-methods)
+    * [Type constants](#type-constants)
     * [[noinit] structs](#noinit-structs)
     * [Methods](#methods)
     * [Embedded structs](#embedded-structs)
@@ -4218,6 +4219,69 @@ like other function values.
 > Note, that these are not constructors, but simple functions. V doesn't have constructors or
 > classes.
 
+### Type constants
+
+A constant can belong to a type, like a static type method does. Declare it at the module level
+as `const [Type name].[constant name]`, and read it through the type:
+
+```v
+struct User {
+	age int
+}
+
+pub const User.max_age = 150
+const User.retired_age = User.max_age - 85
+
+fn (u User) is_valid() bool {
+	return u.age <= User.max_age
+}
+
+println(User.max_age) // 150
+println(User.retired_age) // 65
+println(User{ age: 200 }.is_valid()) // false
+```
+
+It is an ordinary [constant](#constants) in every other way: it is private to its module unless
+it is declared with `pub`, it can be used as the length of a fixed array, and it is not part of
+the values of the type. Another module reads it as `module_name.User.max_age`. An alias of the
+type has the constants of the type too.
+
+Any type declared in the module can have constants: structs, enums, sum types, interfaces, and
+aliases. Types of other modules can not.
+
+In a generic function, `T.name` is the constant of the concrete type. Each type can have its own
+value, and a type without that constant is a compile-time error:
+
+```v
+struct Small {}
+
+struct Big {}
+
+const Small.capacity = 4
+const Big.capacity = 1024
+
+fn capacity_of[T]() int {
+	return T.capacity
+}
+
+println(capacity_of[Small]()) // 4
+println(capacity_of[Big]()) // 1024
+```
+
+```v failcompile
+struct User {}
+
+fn User.new() User {
+	return User{}
+}
+
+const User.new = 1 // error: `User.new` is already a static method
+```
+
+The name of a type constant can not be the name of a method, a static type method, or an enum
+value of the same type. The names of the compile-time metadata of types, such as `name`, `idx`,
+and `typ`, are reserved.
+
 ### `[noinit]` structs
 
 V supports `[noinit]` structs, which are structs that cannot be initialised outside the module
@@ -5025,6 +5089,9 @@ println(blue)
 \* WIP - for now function calls are evaluated at program start-up
 
 Global variables are not normally allowed, so this can be really useful.
+
+A constant can also belong to a type, as in `const User.max_age = 150`. See
+[Type constants](#type-constants).
 
 **Modules**
 
@@ -7919,7 +7986,8 @@ v test --cache-refresh dir/   # discard matching entries and run again
 ```
 
 The key includes the compiler path and version, flags, seed, test source,
-imported V sources and the V file names in their directories. Any missing input
+imported V sources, the V file names in their directories, and the timeout,
+batching and module cache settings of the run. Any missing input
 or invalid record causes the test to run again. A successful run saves a verdict
 only if the inputs still match and the test ran successfully. The runner bypasses
 the verdict cache when resuming a session with `VTEST_RESUME_DIR` or listing
@@ -13474,7 +13542,7 @@ function, for example:
 
 **Example of C function redeclaration**
 ```v oksyntax
-fn C.name_of_the_C_function(param1 int, const_param2 &char, param3 f32) f64
+fn C.name_of_the_C_function(param1 i32, const_param2 &char, param3 f32) f64
 ```
 ... and then later, you will be able to call the same way you would V function:
 ```v oksyntax

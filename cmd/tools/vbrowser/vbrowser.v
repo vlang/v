@@ -268,15 +268,23 @@ fn new_static_server(root string, addr string) &http.Server {
 	}
 }
 
+// print_serve_banner prints the serving URL and COOP/COEP headers for `addr`.
+fn print_serve_banner(root string, addr string) {
+	println('v browser: serving `${root}` at http://${addr}/')
+	println('v browser: Cross-Origin-Opener-Policy: ${coop_value}')
+	println('v browser: Cross-Origin-Embedder-Policy: ${coep_value} (SharedArrayBuffer enabled)')
+	flush_stdout()
+}
+
 fn serve(opts ServeOptions) ! {
 	root := os.real_path(opts.dir)
 	if !os.is_dir(root) {
 		return error('not a directory: `${opts.dir}`')
 	}
 	mut server := new_static_server(root, '${opts.host}:${opts.port}')
-	println('v browser: serving `${root}` at http://${opts.host}:${opts.port}/')
-	println('v browser: Cross-Origin-Opener-Policy: ${coop_value}')
-	println('v browser: Cross-Origin-Embedder-Policy: ${coep_value} (SharedArrayBuffer enabled)')
+	server.on_running = fn [root] (mut s http.Server) {
+		print_serve_banner(root, s.addr)
+	}
 	server.listen_and_serve()
 }
 
