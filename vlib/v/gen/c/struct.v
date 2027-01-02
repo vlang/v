@@ -5654,7 +5654,26 @@ fn (g &FlatGen) find_struct_decl_uncached(type_name_id u32) ?StructDeclInfo {
 			return info
 		}
 	}
+	if g.bare_name_is_interface_or_sum_type(type_name_id) {
+		return none
+	}
 	return g.find_struct_decl_fallback(type_name_id)
+}
+
+// bare_name_is_interface_or_sum_type reports whether the unqualified name `type_name_id` is
+// that of an interface or a sum type here. Such a name never stands for a struct with the same
+// short name in another module, which find_struct_decl_fallback finds for it: a boxed value
+// is a literal of its interface.
+fn (g &FlatGen) bare_name_is_interface_or_sum_type(type_name_id u32) bool {
+	shape := flat.source_type_shape(type_name_id)
+	if shape.has(.dotted) || shape.has(.bracketed) {
+		return false
+	}
+	if type_name_id in g.tc.interface_names || type_name_id in g.tc.sum_types.ids {
+		return true
+	}
+	qualified_id := g.tc.qualify_type_name(type_name_id)
+	return qualified_id in g.tc.interface_names || qualified_id in g.tc.sum_types.ids
 }
 
 // StructFieldIndexBase maps each large checked field list, by the identity of
