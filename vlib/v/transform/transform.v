@@ -9937,6 +9937,7 @@ struct HeapedLocalState {
 	pointer_value_lvalues map[string]bool
 	pointer_value_rvalues map[string]bool
 	bindings              []VarTypeBinding
+	var_types_len         int
 }
 
 // save_heaped_local_state records the state before a lexical scope: a block, a loop, an
@@ -9948,7 +9949,9 @@ struct HeapedLocalState {
 fn (t &Transformer) save_heaped_local_state() HeapedLocalState {
 	if t.heaped_amp_locals.len == 0 && t.pointer_value_lvalues.len == 0
 		&& t.pointer_value_rvalues.len == 0 {
-		return HeapedLocalState{}
+		return HeapedLocalState{
+			var_types_len: t.var_types.len
+		}
 	}
 	return HeapedLocalState{
 		cloned:                true
@@ -9956,7 +9959,22 @@ fn (t &Transformer) save_heaped_local_state() HeapedLocalState {
 		pointer_value_lvalues: clone_heaped_marks(t.pointer_value_lvalues)
 		pointer_value_rvalues: clone_heaped_marks(t.pointer_value_rvalues)
 		bindings:              t.heaped_local_bindings()
+		var_types_len:         t.var_types.len
 	}
+}
+
+// trim_var_types_to drops the bindings declared in a scope that just ended, so a
+// same-named constant, global or outer binding is visible again after it.
+fn (mut t Transformer) trim_var_types_to(new_len int) {
+	if new_len < 0 || t.var_types.len <= new_len { return }
+	t.clear_node_type_memo()
+	if !isnil(t.var_type_cache) {
+		t.var_type_cache.clear()
+	}
+	for i in new_len .. t.var_types.len {
+		t.var_type_indices.delete(t.var_types[i].name)
+	}
+	t.var_types.trim(new_len)
 }
 
 // clone_heaped_marks copies one mark set for a saved scope state. A set that was
@@ -10013,6 +10031,7 @@ fn (t &Transformer) collect_marked_binding_indices(marked map[string]bool, mut i
 }
 
 fn (mut t Transformer) restore_heaped_local_state(state HeapedLocalState) {
+	t.trim_var_types_to(state.var_types_len)
 	if !state.cloned {
 		t.heaped_amp_locals.clear()
 		t.pointer_value_lvalues.clear()
