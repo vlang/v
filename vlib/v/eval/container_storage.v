@@ -94,6 +94,9 @@ fn (e &Eval) clone_storage_value(value Value) !Value {
 		SumValue {
 			return SumValue{ ...value, payload: new_value_reference(e.clone_storage_value(value.payload)!) }
 		}
+		InterfaceValue {
+			return InterfaceValue{ ...value, payload: new_value_reference(e.clone_storage_value(value.payload)!) }
+		}
 		else { return value }
 	}
 }

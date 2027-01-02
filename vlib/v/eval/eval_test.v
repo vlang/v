@@ -4108,3 +4108,118 @@ fn test_eval_compare_values_operand_pairs() {
 	assert e.compare_values(Value('1.5'), Value(i64(1))) == 1
 	assert e.compare_values(Value(wrapped), Value(i64(1))) == -1
 }
+
+fn test_eval_sumtype_and_interface_as_cast_panics_on_mismatch() {
+	mut e := create()
+	mut panicked := false
+	e.run_text('
+type Su = int | string
+
+fn text(x Su) string {
+	return x as string
+}
+
+fn main() {
+	println(text("a"))
+	println(text(1))
+}
+	') or {
+		panicked = true
+		assert err.msg() == 'as cast: cannot cast `int` to `string`', err.msg()
+		assert e.panic_message() or { '' } == 'as cast: cannot cast `int` to `string`'
+		assert e.stdout() == 'a\n'
+	}
+	assert panicked, 'expected mismatched sumtype as cast to panic'
+
+	panicked = false
+	e.run_text('
+struct Dog { name string }
+struct Cat { name string }
+type PtrSu = &Dog | &Cat
+type ValSu = int | string
+
+fn text_ref(x &ValSu) string {
+	return x as string
+}
+
+fn main() {
+	v := ValSu("ok")
+	println(text_ref(&v))
+	d := Dog{name: "rex"}
+	p := PtrSu(&d)
+	println((p as &Dog).name)
+	println((p as &Cat).name)
+}
+	') or {
+		panicked = true
+		assert err.msg() == 'as cast: cannot cast `&Dog` to `&Cat`', err.msg()
+		assert e.panic_message() or { '' } == 'as cast: cannot cast `&Dog` to `&Cat`'
+		assert e.stdout() == 'ok\nrex\n'
+	}
+	assert panicked, 'expected mismatched pointer sumtype as cast to panic'
+
+	panicked = false
+	e.run_text('
+interface AnyIface {}
+interface Speak {
+	speak() string
+}
+struct Dog { name string }
+fn (d Dog) speak() string { return d.name }
+struct Fish { name string }
+
+fn check(a AnyIface) bool {
+	return a is Speak
+}
+
+fn as_speak(a AnyIface) string {
+	b := a as Speak
+	return b.speak()
+}
+
+fn main() {
+	println(check(Dog{name: "rex"}))
+	println(check(Fish{name: "nemo"}))
+	println(as_speak(Dog{name: "rex"}))
+	println(as_speak(Fish{name: "nemo"}))
+}
+	') or {
+		panicked = true
+		assert err.msg() == 'as cast: cannot cast `Fish` to `Speak`', err.msg()
+		assert e.panic_message() or { '' } == 'as cast: cannot cast `Fish` to `Speak`'
+		assert e.stdout() == 'true\nfalse\nrex\n'
+	}
+	assert panicked, 'expected mismatched interface as cast to panic'
+
+	panicked = false
+	e.run_text('
+type Num = int | u8
+type OptSu = ?int | ?string
+interface AnyIface {}
+
+fn make_none() ?int {
+	return none
+}
+
+fn check_any(a AnyIface) bool {
+	return a is int
+}
+
+fn main() {
+	x := Num(int(1))
+	println(x is u8)
+	o := OptSu(make_none())
+	println(o is ?int)
+	v := o as ?int
+	println(v or { 99 })
+	println(check_any(u8(5)))
+	println(x as u8)
+}
+	') or {
+		panicked = true
+		assert err.msg() == 'as cast: cannot cast `int` to `u8`', err.msg()
+		assert e.panic_message() or { '' } == 'as cast: cannot cast `int` to `u8`'
+		assert e.stdout() == 'false\ntrue\n99\nfalse\n'
+	}
+	assert panicked, 'expected mismatched numeric sumtype as cast to panic'
+}

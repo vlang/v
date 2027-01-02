@@ -1,0 +1,7 @@
+vlib/v/checker/tests/comptime_sumtype_as_cast_err.vv:9:10: error: compile-time evaluation failed: as cast: cannot cast `int` to `string`
+compile-time call stack: main.<comptime> -> main.text
+    7 | fn main() {
+    8 |     println($text('a'))
+    9 |     println($text(1))
+      |             ~~~~~~~~
+   10 | }
