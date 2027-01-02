@@ -13,7 +13,7 @@ fn fields_config() ?SolverConfig {
 	return SolverConfig{ kind: kind, executable: solver, timeout_ms: 20000 }
 }
 
-const reader = 'struct Reader {
+const reader_struct = 'struct Reader {
 	text string
 mut:
 	pos int
@@ -24,7 +24,7 @@ mut:
 fn open_fields(source string, config SolverConfig) ![]string {
 	mut left := []string{}
 	for bits in [32, 64] {
-		program := generate_partial('fields.v', reader + source, bits)!
+		program := generate_partial('fields.v', reader_struct + source, bits)!
 		assert program.skipped.len == 0, program.skipped.str()
 		assert program.obligations.len > 0
 		mut open := []string{}
@@ -99,7 +99,7 @@ fn test_false_claims_about_fields_are_not_proved() {
 fn test_no_bounds_for_fields_that_a_loop_can_change_elsewhere() {
 	for body in ['s.reset() s.pos++', 'restart(mut s) s.pos++', 's = Reader{ text: s.text } s.pos++',
 		's.pos = s.pos + 1', 'p := &s.pos unsafe { *p = 3 } s.pos++'] {
-		program := generate_partial('fields.v', reader + 'fn (mut s Reader) reset() { s.pos = -1 }
+		program := generate_partial('fields.v', reader_struct + 'fn (mut s Reader) reset() { s.pos = -1 }
 fn restart(mut s Reader) { s.pos = -1 }
 fn walk(start Reader) {
 	mut s := start
