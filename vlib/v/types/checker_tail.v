@@ -6884,9 +6884,11 @@ fn (mut tc TypeChecker) resolve_generic_compile_error_instantiation(call flat.No
 		tc.infer_type_params_from_constraints(*fn_node, mut inferred)
 		for param in generic_params {
 			arg_source_id := inferred[param] or { return none }
-
-			concrete_args << arg_source_id
-			symbol_types[flat.source_type_name(param)] = tc.generic_diagnostic_symbol_type(arg_source_id)
+			// A bare program-owned type must keep its `main.` prefix where the
+			// generic body is parsed in the declaration's module.
+			locked_arg := tc.generic_diagnostic_symbol_type(arg_source_id)
+			concrete_args << locked_arg
+			symbol_types[flat.source_type_name(param)] = locked_arg
 		}
 	}
 	return GenericCompileErrorInstantiation{
@@ -6944,7 +6946,8 @@ fn (tc &TypeChecker) instantiated_compile_warning_message(id flat.NodeId, instan
 		}
 		// The message is source text that spells the type parameter.
 		param := flat.source_type_name(param_id)
-		concrete := instantiation.concrete_args.at(i)
+		// The `main.` lock of a program type is not part of its name.
+		concrete := strip_main_module_qualifier(instantiation.concrete_args.at(i))
 		message = message.replace(r'${' + param + '.name}', concrete)
 		idx := legacy_comptime_type_index(instantiation.concrete_args.ids[i]) or { continue }
 		message = message.replace(r'${' + param + '.idx}', idx.str())

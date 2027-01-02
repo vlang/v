@@ -18564,6 +18564,10 @@ fn (t &Transformer) call_return_type_name_in_module(ret_name_id u32, node Node, 
 			typ = t.specialize_generic_type_name(typ, generic_arg)
 		}
 	}
+	if module_name in ['', 'main'] && qualifies_names(t.cur_module) {
+		// A return type written in the program must not bind a homonym of the current module.
+		typ = t.lock_colliding_main_generic_type_text(typ, t.cur_module)
+	}
 	return t.normalize_type_in_module(typ, module_name)
 }
 
