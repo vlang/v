@@ -36,6 +36,8 @@ world guest {
 const workdir = os.join_path(os.vtmp_dir(), 'wasm_component_cli_${os.getpid()}')
 
 fn testsuite_begin() {
+	// A filter of the outer `v test` must not hide the test file that a case here passes to v.
+	os.unsetenv('VTEST_ONLY')
 	os.mkdir_all(workdir)!
 	os.chdir(workdir)!
 	os.write_file('guest.v', guest)!
