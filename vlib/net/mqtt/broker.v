@@ -573,6 +573,8 @@ fn handle_connection(mut b Broker, mut conn net.TcpConn) {
 		b.close_session(client_id, generation, false)
 		return
 	}
+	// From here on, expire_clients closes the connection of a silent client.
+	conn.set_read_timeout(net.infinite_timeout)
 	spawn broker_writer(mut guard, outbox)
 	mut clean := false
 	for {

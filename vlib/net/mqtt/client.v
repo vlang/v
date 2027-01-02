@@ -44,8 +44,9 @@ pub mut:
 	options ClientOptions
 mut:
 	conn        net.Connection
-	write_mu    &sync.Mutex = unsafe { nil }
-	state_mu    &sync.Mutex = unsafe { nil }
+	tcp         &net.TcpConn = unsafe { nil } // conn, when dial_tcp made it
+	write_mu    &sync.Mutex  = unsafe { nil }
+	state_mu    &sync.Mutex  = unsafe { nil }
 	pending     map[u16]chan Ack
 	incoming    map[u16]Publish
 	next_id     u16 = 1
@@ -76,6 +77,7 @@ pub fn new_client(conn net.Connection, options ClientOptions) &Client {
 pub fn dial_tcp(address string, options ClientOptions) !&Client {
 	conn := net.dial_tcp(address)!
 	mut client := new_client(conn, options)
+	client.tcp = conn
 	client.connect() or {
 		client.close_connection()
 		return err
@@ -101,12 +103,21 @@ pub fn (mut c Client) connect() !ConnAck {
 		c.close_connection()
 		return error('mqtt: broker refused the connection (reason code 0x${ack.reason_code.hex()})')
 	}
+	ping_interval := negotiated_ping_interval(c.options, ack)
+	if c.tcp != unsafe { nil } {
+		// The broker can be silent until it answers the next ping.
+		c.tcp.set_read_timeout(if ping_interval > 0 {
+			ping_interval + c.options.ack_timeout
+		} else {
+			net.infinite_timeout
+		})
+	}
 	c.state_mu.lock()
 	c.connected = true
 	c.reading = true
 	c.state_mu.unlock()
 	spawn read_loop(mut c)
-	spawn ping_loop(mut c, negotiated_ping_interval(c.options, ack))
+	spawn ping_loop(mut c, ping_interval)
 	return ack
 }
 
