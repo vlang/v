@@ -482,7 +482,7 @@ fn (mut t Transformer) scalar_result_param_consumed(id NodeId, param string, sto
 	if node.kind == .prefix && node.op == .amp { return false }
 	if node.kind in [.selector, .index] || (node.kind == .prefix && node.op == .mul) {
 		if node.children_count == 0 || node.value == 'range'
-			|| (node.kind == .index && t.expr_is_overloaded_index_result(id)) {
+			|| (node.kind == .index && t.index_result_is_overloaded(id)) {
 			return false
 		}
 		if !storage {
@@ -553,7 +553,7 @@ fn (t &Transformer) scalar_result_byte_view(id NodeId, call &Node, param string)
 			return index.kind == .index && index.value != 'range' && index.children_count == 2
 				&& t.byte_view_count(t.child(index, 1), param)
 				&& t.byte_view_field(t.first_child(index), param)
-				&& !t.expr_is_overloaded_index_result(t.first_child(node))
+				&& !t.index_result_is_overloaded(t.first_child(node))
 		}
 		if node.kind != .infix || node.op !in [.plus, .minus] || node.children_count != 2
 			|| !t.byte_view_count(t.child(node, 1), param) {
@@ -631,7 +631,7 @@ fn (mut t Transformer) scalar_result_return_is_pure(id NodeId, param string, mut
 		.for_stmt, .for_in_stmt, .comptime_for] {
 		return false
 	}
-	if node.kind == .index && t.expr_is_overloaded_index_result(id) { return false }
+	if node.kind == .index && t.index_result_is_overloaded(id) { return false }
 	if node.kind == .infix || node.kind == .cast_expr {
 		for i in 0 .. node.children_count {
 			typ := t.fixed_array_borrow_type(t.child(node, i)) or { return false }
