@@ -35,6 +35,10 @@ mut:
 	nongeneric bool
 	// mut_receiver_methods[name]. 0: not asked yet, 1: false, 2: true.
 	mut_receiver_state u8
+	// prealloc_scope_call_class(name), or 0 when it was not asked for yet.
+	scope_lint_class u8
+	// The deprecation table has neither `name` nor its short name.
+	not_deprecated bool
 }
 
 // FieldPublicFact is visible_mutation_struct_field_is_public for one struct,
@@ -61,6 +65,10 @@ mut:
 	// The struct declarations field_facts were read from.
 	decl_sizes       u64
 	field_generation u32 = 1
+	// Whether every entry of tc.sum_type_short_names starts with a capital
+	// letter (1 no, 2 yes), for the table of `sum_names_stamp` entries.
+	sum_names_state u8
+	sum_names_stamp int
 	field_facts      []FieldPublicFact
 }
 
@@ -112,7 +120,8 @@ fn (tc &TypeChecker) callee_memo_table_sizes() u64 {
 		u64(tc.fn_generic_params.len) + u64(tc.enclosing_generic_params_by_node.len) +
 		u64(tc.declaration_visibility.len) + u64(tc.mut_receiver_methods.len) +
 		u64(tc.fn_shared_params.len) + u64(tc.fn_variadic.len) + u64(tc.c_variadic_fns.len) +
-		u64(tc.fn_implicit_veb_ctx.len) + u64(tc.qualify_table_fingerprint())
+		u64(tc.fn_implicit_veb_ctx.len) + u64(tc.deprecated_symbols.len) +
+		u64(tc.qualify_table_fingerprint())
 }
 
 // callee_name_word reads the eight bytes of `name` from `at` as one word.
@@ -260,6 +269,51 @@ fn (tc &TypeChecker) callee_is_mut_receiver_method(name string) bool {
 		facts.mut_receiver_state = if tc.mut_receiver_methods[name] { u8(2) } else { u8(1) }
 	}
 	return facts.mut_receiver_state == 2
+}
+
+// callee_known_nongeneric reports that the memo has seen the callee `name` to
+// be no generic function (see remember_nongeneric_callee).
+@[inline]
+fn (tc &TypeChecker) callee_known_nongeneric(name string) bool {
+	facts := unsafe { tc.callee_facts(name) }
+	return facts != unsafe { nil } && facts.nongeneric
+}
+
+// callee_scope_lint_class is prealloc_scope_call_class for the callee `name`.
+fn (tc &TypeChecker) callee_scope_lint_class(name string) u8 {
+	mut facts := unsafe { tc.callee_facts(name) }
+	if facts == unsafe { nil } {
+		return prealloc_scope_call_class(name)
+	}
+	if facts.scope_lint_class == 0 {
+		facts.scope_lint_class = prealloc_scope_call_class(name)
+	}
+	return facts.scope_lint_class
+}
+
+// sum_type_short_names_are_capitalized reports that each name in
+// tc.sum_type_short_names starts with a capital ASCII letter, so that a name
+// starting with another byte is not one of them. It reads the table once per
+// memo and answers false while no chunk of bodies is being checked.
+fn (tc &TypeChecker) sum_type_short_names_are_capitalized() bool {
+	mut memo := tc.callee_memo
+	if memo == unsafe { nil } {
+		return false
+	}
+	stamp := tc.sum_type_short_names.len
+	if memo.sum_names_state == 0 || memo.sum_names_stamp != stamp {
+		mut capitalized := true
+		for name_id, _ in tc.sum_type_short_names {
+			name := flat.source_type_name(name_id)
+			if name.len == 0 || name[0] < `A` || name[0] > `Z` {
+				capitalized = false
+				break
+			}
+		}
+		memo.sum_names_state = if capitalized { u8(2) } else { u8(1) }
+		memo.sum_names_stamp = stamp
+	}
+	return memo.sum_names_state == 2
 }
 
 // write_int_name_key spells `${n}\x00${name}` into the `cap` bytes at `buf`

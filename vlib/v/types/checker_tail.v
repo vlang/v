@@ -2660,6 +2660,29 @@ fn (mut tc TypeChecker) track_prealloc_scope_assign(lhs_id flat.NodeId, rhs_id f
 	}
 }
 
+const scope_lint_class_none = u8(1)
+const scope_lint_class_begins = u8(2)
+const scope_lint_class_ends = u8(3)
+const scope_lint_class_pops = u8(4)
+
+// prealloc_scope_call_class tells what a call of `name` does to the prealloc
+// scopes and arenas that track_prealloc_scope_call follows.
+fn prealloc_scope_call_class(name string) u8 {
+	if scope_lint_name_is(name, 'prealloc_scope_begin') || name == 'arena.Arena.push'
+		|| name == 'arena.Arena.temp_begin' {
+		return scope_lint_class_begins
+	}
+	if scope_lint_name_is(name, 'prealloc_scope_end')
+		|| scope_lint_name_is(name, 'prealloc_scope_free_after') || name == 'arena.Arena.reset'
+		|| name == 'arena.Arena.free' || name == 'arena.Arena.temp_end' {
+		return scope_lint_class_ends
+	}
+	if name == 'arena.Arena.pop' || name == 'arena.Arena.temp_keep' {
+		return scope_lint_class_pops
+	}
+	return scope_lint_class_none
+}
+
 // track_prealloc_scope_call follows allocation epochs: beginning a prealloc
 // scope, pushing an arena or beginning an arena temp scope opens a new epoch.
 // Popping only stops routing (the memory stays live), while ending/freeing/
@@ -2668,15 +2691,13 @@ fn (mut tc TypeChecker) track_prealloc_scope_assign(lhs_id flat.NodeId, rhs_id f
 fn (mut tc TypeChecker) track_prealloc_scope_call(name string, id flat.NodeId) {
 	// Only the few calls named below are followed: classify the name before
 	// walking up to an enclosing `defer`.
-	begins := scope_lint_name_is(name, 'prealloc_scope_begin') || name == 'arena.Arena.push'
-		|| name == 'arena.Arena.temp_begin'
-	ends := !begins && (scope_lint_name_is(name, 'prealloc_scope_end')
-		|| scope_lint_name_is(name, 'prealloc_scope_free_after') || name == 'arena.Arena.reset'
-		|| name == 'arena.Arena.free' || name == 'arena.Arena.temp_end')
-	pops := !begins && !ends && (name == 'arena.Arena.pop' || name == 'arena.Arena.temp_keep')
-	if (!begins && !ends && !pops) || tc.is_in_defer(id) {
+	class := tc.callee_scope_lint_class(name)
+	if class == scope_lint_class_none || tc.is_in_defer(id) {
 		return
 	}
+	begins := class == scope_lint_class_begins
+	ends := class == scope_lint_class_ends
+	pops := class == scope_lint_class_pops
 	if begins {
 		tc.fn_context.scope_epoch_counter++
 		tc.fn_context.scope_epoch_stack << tc.fn_context.scope_epoch_counter
@@ -5900,8 +5921,12 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		tc.check_c_callback_abi_args(id, node, info)
 		tc.invalidate_smartcasts_after_call(node, info)
 		tc.check_os_file_raw_io_call(id, node, info)
-		tc.check_generic_call_constraints(id, node, info)
-		tc.check_instantiated_generic_diagnostics(id, node, info)
+		// Both start from the instantiation of a generic callee and do
+		// nothing for another one.
+		if !tc.callee_known_nongeneric(info.name) {
+			tc.check_generic_call_constraints(id, node, info)
+			tc.check_instantiated_generic_diagnostics(id, node, info)
+		}
 		$if ownership ? {
 			tc.ownership_after_call(id, node, tc.builtin_copy_ownership_call_info(id, node,
 				info))
@@ -7826,8 +7851,18 @@ fn (tc &TypeChecker) wrapped_receiver_has_method(payload &Type, method string) b
 }
 
 fn (mut tc TypeChecker) check_call_deprecation(id flat.NodeId, node flat.Node, info CallInfo) {
+	// Nearly no callee is deprecated: the memo remembers those that are not.
+	mut facts := unsafe { tc.callee_facts(info.name) }
+	if facts != unsafe { nil } && facts.not_deprecated {
+		return
+	}
 	deprecation := tc.deprecated_symbols[info.name] or {
-		tc.deprecated_symbols[short_name_view(info.name)] or { return }
+		tc.deprecated_symbols[short_name_view(info.name)] or {
+			if facts != unsafe { nil } {
+				facts.not_deprecated = true
+			}
+			return
+		}
 	}
 	is_method := deprecation.name.contains('.')
 	kind := if is_method { 'method' } else { 'function' }
@@ -8202,6 +8237,14 @@ fn (tc &TypeChecker) callee_names_no_sum_type(callee flat.Node) bool {
 	if callee.value.len == 0 || tc.sum_type_short_names_count != tc.sum_types.ids.len {
 		return tc.name_names_no_sum_type(callee.source_value_id())
 	}
+	// A name without `.` or `[` is the last segment of its own generic base,
+	// and a sum type with such a name starts with a capital letter in nearly
+	// every program: most callees do not.
+	first := callee.value[0]
+	if (first < `A` || first > `Z`) && tc.sum_type_short_names_are_capitalized()
+		&& !name_has_dot_or_bracket(callee.value) {
+		return true
+	}
 	name_id := flat.source_type_existing_id(callee.value) or {
 		if callee.value.index_u8(`.`) < 0 && callee.value.index_u8(`[`) < 0 {
 			return true
@@ -8210,6 +8253,17 @@ fn (tc &TypeChecker) callee_names_no_sum_type(callee flat.Node) bool {
 		callee.source_value_id()
 	}
 	return tc.name_names_no_sum_type(name_id)
+}
+
+// name_has_dot_or_bracket reports whether `name` contains `.` or `[`.
+@[direct_array_access]
+fn name_has_dot_or_bracket(name string) bool {
+	for i in 0 .. name.len {
+		if name[i] == `.` || name[i] == `[` {
+			return true
+		}
+	}
+	return false
 }
 
 fn (tc &TypeChecker) generic_named_type_cast_call_type(node flat.Node) ?Type {
