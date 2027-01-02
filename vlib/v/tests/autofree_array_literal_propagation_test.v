@@ -31,10 +31,24 @@ fn local_items(ok bool) ?[]string {
 	return [first, maybe(ok)?.name]
 }
 
+fn spread_items(ok bool, xs []string) ?[]string {
+	return [...xs, maybe(ok)?.name]
+}
+
+fn spread_first(ok bool, xs []string) ?[]string {
+	return [...xs, maybe(ok)?.name, 'tail']
+}
+
 fn main() {
 	if _ := local_items(false) { panic('expected none') }
 	if _ := optional_items(false) { panic('expected none') }
 	if _ := required_items(false) { panic('expected error') }
+	xs := ['abc'.repeat(3)]
+	if _ := spread_items(false, xs) { panic('expected none') }
+	if _ := spread_first(false, xs) { panic('expected none') }
+	assert xs[0] == 'abc'.repeat(3)
+	assert spread_items(true, xs)?.len == 2
+	assert spread_first(true, xs)?.len == 3
 	assert optional_items(true)?.len == 1
 	assert required_items(true)!.len == 2
 }"
@@ -58,5 +72,14 @@ fn test_autofree_drops_partial_arrays_before_propagation() {
 		if name in ['required_items', 'local_items'] {
 			assert failure.count('string__free(') == 1, body
 		}
+	}
+	for name in ['spread_items', 'spread_first'] {
+		signature := 'main__${name}(bool ok, Array xs) {'
+		assert code.contains(signature)
+		body := code.all_after(signature).all_before('\n}')
+		failure := body.all_after('} else {').all_before('return ')
+		assert failure.contains('array__free('), body
+		assert failure.contains('string__free('), body
+		assert body.contains('__owned_array_spread_idx'), body
 	}
 }

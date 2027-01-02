@@ -168,7 +168,8 @@ already initialized inside the scope where the failure occurred.
 If a field initializer propagates an error or `none`, V also releases independent
 copies of local strings made for earlier fields of that struct literal.
 If an array element propagates an error or `none`, V releases the partially built
-array buffer. Earlier local variables retain their usual cleanup rules.
+array buffer, including the element clones that a spread had already appended to it.
+Earlier local variables retain their usual cleanup rules.
 
 An `or` block can release an error on exit when the compiler proves that a function
 in the same file created a fresh error. An empty block, a type or code check, or
