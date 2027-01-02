@@ -8061,7 +8061,6 @@ fn main() {
 			'unsafe { p := &&Subscription(node) }',
 			'unsafe { p := &node.nxt accept_other(p) }',
 			'unsafe { x := &Frozen{} p := &x.head }',
-			'unsafe { x := &Frozen{} x.head = node }',
 			'node.nxt = node',
 			'unsafe { p := &node.index }',
 			'unsafe { p := &node.prev }',

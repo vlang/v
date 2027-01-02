@@ -38,7 +38,8 @@ struct Input {
 
 enum Kind {
     Eof = 0, Name = 256, Number, FloatLit, StringLit, EmbedLit, RuneLit, Bad, Declare, Eq, Ne, Le, Ge,
-    Inc, Dec, AddAssign, SubAssign, OrAssign, AndAssign, And, Or, Append, ShiftRight, Arrow
+    Inc, Dec, AddAssign, SubAssign, OrAssign, AndAssign, And, Or, Append, ShiftRight, Arrow,
+    MulAssign, DivAssign, ModAssign, XorAssign, ShlAssign, ShrAssign, UshrAssign, UShiftRight
 };
 
 GPU bool digit(uint c) { return c >= '0' && c <= '9'; }
@@ -167,7 +168,11 @@ GPU_NOINLINE uint scan_token(GLOBAL uchar *s, LOCAL uint &p, uint end) {
     else if (c == '|' && s[p] == '|') { p++; k = Or; }
     else if (c == '<' && s[p] == '-') { p++; k = Arrow; }
     else if (c == '<' && s[p] == '<') { p++; k = Append; }
-    else if (c == '>' && s[p] == '>') { p++; k = ShiftRight; }
+    else if (c == '>' && s[p] == '>') {
+        p++;
+        k = ShiftRight;
+        if (s[p] == '>') { p++; k = UShiftRight; }
+    }
     else if (s[p] == '=') {
         switch (c) {
             case ':': k = Declare; break;
@@ -179,8 +184,16 @@ GPU_NOINLINE uint scan_token(GLOBAL uchar *s, LOCAL uint &p, uint end) {
             case '-': k = SubAssign; break;
             case '|': k = OrAssign; break;
             case '&': k = AndAssign; break;
+            case '*': k = MulAssign; break;
+            case '/': k = DivAssign; break;
+            case '%': k = ModAssign; break;
+            case '^': k = XorAssign; break;
         }
         if (k != c) p++;
+    }
+    if ((k == Append || k == ShiftRight || k == UShiftRight) && s[p] == '=') {
+        p++;
+        k = k == Append ? ShlAssign : k == ShiftRight ? ShrAssign : UshrAssign;
     }
     return k;
 }
